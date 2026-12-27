@@ -19,10 +19,12 @@ export interface Progress {
   starCount: number
   bellCount: number
   heardPhrase: boolean
+  giftOpened: boolean
+  downloadStarted: boolean
 }
 
 export function newProgress(): Progress {
-  return { version: 4, reward: null, step: 'intro', order: [], layout: [], rings: [...startingRings], tried: [], starCount: 0, bellCount: 0, heardPhrase: false }
+  return { version: 4, reward: null, step: 'intro', order: [], layout: [], rings: [...startingRings], tried: [], starCount: 0, bellCount: 0, heardPhrase: false, giftOpened: false, downloadStarted: false }
 }
 
 const isTreat = (value: unknown): value is TreatId => treats.some(treat => treat.id === value)
@@ -69,6 +71,8 @@ export function readProgress(): Progress {
       starCount: step === 'atlas' ? boundedCount(data.starCount, stars.length) : 0,
       bellCount: step === 'bells' && version === 4 && data.heardPhrase === true ? boundedCount(data.bellCount, bellPhrase.length - 1) : 0,
       heardPhrase: step === 'bells' && data.heardPhrase === true,
+      giftOpened: step === 'reveal' && data.giftOpened === true,
+      downloadStarted: step === 'reveal' && data.giftOpened === true && data.downloadStarted === true,
     }
   } catch {
     return defaults

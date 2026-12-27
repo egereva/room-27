@@ -1,22 +1,23 @@
+import { texts } from '../data/texts'
+
 export interface OrderItem {
   id: string
   label: string
   tile: number
-  share?: string
 }
 
 export const orders: Record<'entry' | 'terminal', readonly OrderItem[]> = {
   entry: [
-    { id: 'fat', label: 'Жиры', share: '20%', tile: 0 },
-    { id: 'protein', label: 'Белки', share: '30%', tile: 1 },
-    { id: 'carbs', label: 'Углеводы', share: '50%', tile: 2 },
+    { id: 'fat', label: texts.cards.fat, tile: 0 },
+    { id: 'protein', label: texts.cards.protein, tile: 1 },
+    { id: 'carbs', label: texts.cards.carbs, tile: 2 },
   ],
   terminal: [
-    { id: 'floor', label: 'Дед Мороз в приседе, ладони на полу', tile: 0 },
-    { id: 'plank', label: 'Дед Мороз в высоком упоре', tile: 1 },
-    { id: 'press', label: 'Дед Мороз у пола на согнутых руках', tile: 2 },
-    { id: 'return', label: 'Дед Мороз подтягивает ноги к рукам', tile: 3 },
-    { id: 'jump', label: 'Дед Мороз в прыжке', tile: 4 },
+    { id: 'floor', label: texts.cards.floor, tile: 0 },
+    { id: 'plank', label: texts.cards.plank, tile: 1 },
+    { id: 'press', label: texts.cards.press, tile: 2 },
+    { id: 'return', label: texts.cards.return, tile: 3 },
+    { id: 'jump', label: texts.cards.jump, tile: 4 },
   ],
 }
 
@@ -37,10 +38,10 @@ export function shuffledOrder(kind: OrderKind) {
 export const startingRings = [2, 1, 3] as const
 
 export const treats = [
-  { id: 'fish', label: 'Рыба', reply: 'Ну… банально', x: 32, y: 29 },
-  { id: 'cheese', label: 'Сыр', reply: 'Почти… но нет', x: 67, y: 29 },
-  { id: 'cookie', label: 'Печенье', reply: 'Не угадала', x: 31.5, y: 66.5 },
-  { id: 'cake', label: 'Сырничек', reply: 'Сырничек!', x: 67, y: 66.5 },
+  { id: 'fish', label: texts.cards.fish, reply: texts.status.fish, x: 32, y: 29 },
+  { id: 'cheese', label: texts.cards.cheese, reply: texts.status.cheese, x: 67, y: 29 },
+  { id: 'cookie', label: texts.cards.cookie, reply: texts.room.cookie, x: 31.5, y: 66.5 },
+  { id: 'cake', label: texts.cards.cake, reply: texts.room.syrnik, x: 67, y: 66.5 },
 ] as const
 export type TreatId = typeof treats[number]['id']
 
@@ -49,10 +50,10 @@ export const stars = [
 ] as const
 
 export const bells = [
-  { id: 1, hz: 415.3047, height: 'Низкий', color: '#b6e4dc' },
-  { id: 2, hz: 466.1638, height: 'Средний низкий', color: '#f5bb7c' },
-  { id: 3, hz: 523.2511, height: 'Средний высокий', color: '#d8b8fb' },
-  { id: 4, hz: 622.2540, height: 'Высокий', color: '#f0abba' },
+  { id: 1, hz: 415.3047, height: texts.ui.bellHeights[0], color: '#b6e4dc' },
+  { id: 2, hz: 466.1638, height: texts.ui.bellHeights[1], color: '#f5bb7c' },
+  { id: 3, hz: 523.2511, height: texts.ui.bellHeights[2], color: '#d8b8fb' },
+  { id: 4, hz: 622.2540, height: texts.ui.bellHeights[3], color: '#f0abba' },
 ] as const
 export type BellId = typeof bells[number]['id']
 

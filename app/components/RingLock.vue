@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import { texts } from '../data/texts'
 const props = defineProps<{ rings: readonly number[] }>()
 const emit = defineEmits<{ rotate: [index: number] }>()
-const directions = ['сверху', 'справа', 'снизу', 'слева']
-const names = ['Внешнее кольцо', 'Среднее кольцо', 'Внутреннее кольцо']
+const directions = texts.ui.ringDirections
+const names = texts.ui.rings
 const turns = ref([...props.rings])
 
 watch(() => [...props.rings], positions => {
@@ -29,8 +30,8 @@ function pickRing(event: MouseEvent) {
       </span>
       <span class="dial-center">✦</span>
     </div>
-    <div class="ring-controls" aria-label="Управление кольцами">
-      <button v-for="(position, index) in rings" :key="index" type="button" class="ring-button" :class="{ aligned: position === 0 }" :aria-label="`${names[index]}. Метка ${directions[position]}. Повернуть на 90 градусов`" @click="emit('rotate', index)">
+    <div class="ring-controls" :aria-label="texts.ui.ringControls">
+      <button v-for="(position, index) in rings" :key="index" type="button" class="ring-button" :class="{ aligned: position === 0 }" :aria-label="texts.ui.ringLabel(names[index]!, directions[position]!)" @click="emit('rotate', index)">
         <span>{{ names[index] }}</span><span aria-hidden="true">↻</span>
       </button>
     </div>

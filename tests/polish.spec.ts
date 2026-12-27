@@ -80,7 +80,8 @@ test('сбрасывает неверный ручной повтор, изол�
   await expect(phase(page)).toHaveAttribute('data-phase', 'winning')
   await page.clock.runFor(2000)
   await expect(reveal(page)).toHaveCount(1)
-  await expect(page.getByRole('button', { name: 'Скачать сертификат' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Хватаю!' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Открыть подарок' })).toBeVisible()
   await expect(page.locator('.bell-challenge')).toHaveCount(0)
   await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).step, progressKey)).toBe('reveal')
 })
@@ -93,7 +94,7 @@ test('выдаёт 2, показывает реакцию кота и сохра
   await page.getByRole('button', { name: 'Проверить' }).click()
   await expect(page.locator('.reward-card')).toContainText('◇')
   await expect(page.locator('.reward-digit')).toHaveText('2')
-  await page.getByRole('button', { name: 'Дальше', exact: true }).click()
+  await page.getByRole('button', { name: 'Ладно', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Входная дверь' })).toHaveClass(/hotspot-guide/)
 
   await restore(page, 'room')
@@ -109,7 +110,7 @@ test('выдаёт 2, показывает реакцию кота и сохра
   }
   await offer()
   await expect(page.locator('.scene-cat')).toHaveAttribute('data-pose', 'pleased')
-  await expect(page.locator('.cat-bubble')).toHaveText('Сырничек!')
+  await expect(page.locator('.cat-bubble')).toHaveText('Опа, сырничек!')
   await expect(page.getByRole('button', { name: 'Звёздный атлас' })).toHaveCount(0)
   await expect(page.locator('.scene-cat')).toHaveAttribute('data-pose', 'fed')
   await expect(page.getByRole('button', { name: 'Звёздный атлас' })).toHaveClass(/hotspot-guide/)
@@ -124,7 +125,7 @@ test('выдаёт 2, показывает реакцию кота и сохра
   await expect(page.locator('.cat-bubble')).toHaveCount(0)
   await expect(page.getByRole('dialog')).toHaveCount(0)
 
-  for (const [step, title] of [['safe', 'Сейф'], ['safe-open', 'Открытый сейф'], ['personal', 'Последний замок']]) {
+  for (const [step, title] of [['safe', 'Невероятно, но факт'], ['safe-open', 'Бдыщ'], ['personal', 'Не было печали']]) {
     await restore(page, step, 3)
     if (step === 'safe') await page.getByRole('button', { name: 'Панель сейфа' }).click()
     await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()

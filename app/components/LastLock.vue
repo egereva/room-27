@@ -1,7 +1,7 @@
 <script setup lang="ts">
+import { texts } from '../data/texts'
 import frame from '../../ROOM27-polish/assets/last-lock-frame.png?url'
 import { demoCode } from '../game/gift'
-import { story } from '../game/scenes'
 
 const props = defineProps<{ claimed: boolean; unlocked: boolean; demo: number; checking: boolean }>()
 const emit = defineEmits<{ verify: [value: string]; activate: []; continue: []; click: [] }>()
@@ -99,21 +99,21 @@ function submit() {
 
 <template>
   <div class="last-lock" :class="{ 'last-lock-open': unlocked }">
-    <p>{{ story.identity }}</p>
+    <p>{{ texts.room.personalLock.instruction }}</p>
     <form class="last-lock-form" @submit.prevent="submit">
-      <div v-if="!claimed && !unlocked" ref="lock" class="lock-frame" :style="{ '--lock-art': `url(${frame})` }" role="group" aria-label="Восемь цифровых колёс" @paste="paste">
+      <div v-if="!claimed && !unlocked" ref="lock" class="lock-frame" :style="{ '--lock-art': `url(${frame})` }" role="group" :aria-label="texts.ui.wheels" @paste="paste">
         <button
           v-for="(digit, index) in digits" :key="index" type="button" class="digit-wheel"
-          role="spinbutton" :aria-label="`Колесо ${index + 1}`" aria-valuemin="0" aria-valuemax="9" :aria-valuenow="digit"
+          role="spinbutton" :aria-label="texts.ui.wheel(index + 1)" aria-valuemin="0" aria-valuemax="9" :aria-valuenow="digit"
           @keydown="key($event, index)" @wheel.prevent="scroll($event, index)" @click="tap($event, index)"
           @pointerdown="pointerDown($event, index)" @pointerup="pointerUp($event, index)" @pointercancel="gesture = undefined"
         >
           <span class="wheel-window" aria-hidden="true"><Transition :name="`digit-${direction}`"><b :key="digit">{{ digit }}</b></Transition></span>
         </button>
       </div>
-      <div v-else class="lock-frame lock-status" :style="{ '--lock-art': `url(${frame})` }"><span>{{ unlocked ? 'Замок открыт' : 'Карта уже активирована' }}</span></div>
-      <button type="submit" class="primary-button wide-button" :disabled="checking">{{ unlocked ? 'Дальше' : 'Открыть' }} <span aria-hidden="true">→</span></button>
+      <div v-else class="lock-frame lock-status" :style="{ '--lock-art': `url(${frame})` }"><span>{{ unlocked ? texts.room.personalLock.success : texts.ui.cardActive }}</span></div>
+      <button type="submit" class="primary-button wide-button" :disabled="checking">{{ unlocked ? texts.room.personalLock.nextButton : texts.room.personalLock.openButton }} <span aria-hidden="true">→</span></button>
     </form>
-    <p v-if="!claimed && !unlocked" class="demo-note"><strong>Демо</strong> Используй вымышленный код. Он есть в подсказке.</p>
+    <p v-if="!claimed && !unlocked" class="demo-note"><strong>{{ texts.ui.demo }}</strong> {{ texts.ui.demoHint }}</p>
   </div>
 </template>

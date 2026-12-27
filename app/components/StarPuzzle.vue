@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { texts } from '../data/texts'
 import { stars } from '../game/puzzles'
 
 const props = defineProps<{ count: number; assisted: boolean }>()
@@ -34,17 +35,17 @@ function pick(index: number, event: MouseEvent) {
 
 <template>
   <div class="star-puzzle">
-    <div ref="sky" class="star-sky" aria-label="Карта звёздного неба">
+    <div ref="sky" class="star-sky" :aria-label="texts.ui.sky">
       <i v-for="(speck, index) in dust" :key="`dust-${index}`" class="sky-dust" aria-hidden="true" :style="{ left: `${speck.x}%`, top: `${speck.y}%`, opacity: speck.opacity, width: `${speck.size}px`, height: `${speck.size}px` }" />
       <i v-for="(line, index) in lines" :key="`line-${index}`" class="sky-line" aria-hidden="true" :style="line" />
       <template v-for="(star, index) in stars" :key="index">
-        <button v-if="index === count" type="button" class="sky-star sky-star-next" :class="{ 'sky-star-assisted': assisted }" :style="{ left: `${star.x}%`, top: `${star.y}%` }" :aria-label="`Звезда ${index + 1}`" @click="pick(index, $event)"><span aria-hidden="true">✦</span><small aria-hidden="true">{{ index + 1 }}</small></button>
+        <button v-if="index === count" type="button" class="sky-star sky-star-next" :class="{ 'sky-star-assisted': assisted }" :style="{ left: `${star.x}%`, top: `${star.y}%` }" :aria-label="texts.ui.star(index + 1)" @click="pick(index, $event)"><span aria-hidden="true">✦</span><small aria-hidden="true">{{ index + 1 }}</small></button>
         <span v-else class="sky-point" :class="{ 'sky-point-joined': index < count }" :style="{ left: `${star.x}%`, top: `${star.y}%` }" aria-hidden="true" />
       </template>
     </div>
     <div class="star-actions">
       <span class="field-label" role="status">{{ count }} / {{ stars.length }}</span>
-      <button class="quiet-button" type="button" :disabled="count === 0" @click="emit('undo')">Отменить звезду</button>
+      <button class="quiet-button" type="button" :disabled="count === 0" @click="emit('undo')">{{ texts.ui.undoStar }}</button>
     </div>
   </div>
 </template>

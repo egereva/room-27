@@ -1,14 +1,16 @@
+import { texts } from './app/data/texts'
+
 export default defineNuxtConfig({
   ssr: false,
   devtools: { enabled: false },
   css: ['~/assets/css/game.css'],
   app: {
     head: {
-      title: 'ROOM 27',
+      title: texts.ui.brand,
       htmlAttrs: { lang: 'ru' },
       meta: [
         { name: 'theme-color', content: '#100e18' },
-        { name: 'description', content: 'Новогоднее приключение. У входа тебя уже ждут.' },
+        { name: 'description', content: texts.ui.description },
       ],
     },
   },

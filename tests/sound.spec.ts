@@ -53,34 +53,28 @@ async function observeAudio(page: Page) {
 
 const readAudio = (page: Page) => page.evaluate(() => window.room27AudioEvents)
 const readStarts = async (page: Page) => (await readAudio(page)).filter(event => event.event === 'start')
-const soundButton = (page: Page) => page.getByRole('button', { name: 'Звук', exact: true })
 
 async function restoreBells(page: Page, heardPhrase = false, bellCount = 0) {
   await page.evaluate(({ heardPhrase, bellCount }) => {
     localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'bells', heardPhrase, bellCount }))
   }, { heardPhrase, bellCount })
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Колокольчики' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Ну что ещё?!' })).toBeVisible()
 }
 
-test('проигрывает четыре высоты и ритм партитуры, синхронизирует финал и сохраняет mute', async ({ page }) => {
+test('проигрывает четыре высоты и ритм партитуры, синхронизирует финал после доверенного жеста', async ({ page }) => {
   await observeAudio(page)
   await page.goto('./')
-  await expect(soundButton(page)).toHaveAttribute('aria-pressed', 'false')
+  await page.evaluate(() => localStorage.setItem('room27:sound:v1', '0'))
+  await expect(page.getByRole('button', { name: 'Звук', exact: true })).toHaveCount(0)
   expect(await readStarts(page)).toEqual([])
-  await page.getByRole('button', { name: 'Начать со звуком' }).click()
+  await page.getByRole('button', { name: 'Погнали!' }).click()
   await expect.poll(async () => (await readStarts(page)).length).toBe(1)
   const [ambience] = await readStarts(page)
   expect(ambience.track).toBe('ambience')
   expect(ambience.loopEnd).toBeCloseTo(23.82, 2)
   expect(ambience.seam).toBeLessThan(0.01)
-  await soundButton(page).click()
-  await expect.poll(async () => (await readAudio(page)).filter(event => event.event === 'stop').length).toBe(1)
-  await soundButton(page).click()
-  await expect.poll(async () => (await readStarts(page)).length).toBe(2)
-
   await restoreBells(page)
-  await expect(soundButton(page)).toHaveAttribute('aria-pressed', 'true')
   expect(await readAudio(page)).toEqual([])
   await page.getByRole('button', { name: 'Показать мелодию' }).click()
   await expect(page.getByRole('button', { name: 'Показать ещё раз' })).toBeEnabled({ timeout: 8000 })
@@ -93,7 +87,7 @@ test('проигрывает четыре высоты и ритм партит�
   for (const id of [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]) {
     await page.getByRole('button', { name: new RegExp(`^Колокольчик ${id}\\.`) }).click()
   }
-  await expect(page.getByRole('button', { name: 'Пройти ещё раз' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Открыть подарок' })).toBeEnabled()
   const events = await readAudio(page)
   const starts = events.filter(event => event.event === 'start')
   expect(starts.map(event => event.track)).toEqual(['reveal'])
@@ -101,10 +95,7 @@ test('проигрывает четыре высоты и ритм партит�
   const [release] = events.filter(event => event.event === 'blackout')
   expect(Math.abs(strike.time + (.65 - (strike.offset ?? 0)) * 1000 - release.time)).toBeLessThan(115)
 
-  await soundButton(page).click()
-  await expect.poll(async () => (await readAudio(page)).filter(event => event.event === 'stop' && event.track === 'reveal').length).toBe(1)
-  await soundButton(page).click()
-  expect((await readStarts(page)).map(event => event.track)).toEqual(['reveal'])
+  await page.getByRole('button', { name: 'Открыть подарок' }).click()
   await page.reload()
   await expect(page.getByRole('heading', { name: 'Сертификат на урок игры на барабанах' })).toBeVisible()
   expect(await readStarts(page)).toEqual([])
@@ -115,18 +106,17 @@ test('раскрывает подарок при ошибке загрузки �
   await page.route(/reveal(?:\.[\w-]+)?\.mp3(?:\?.*)?$/, route => route.abort())
   await page.goto('./')
   await restoreBells(page, true, 10)
-  await soundButton(page).click()
   await page.getByRole('button', { name: /^Колокольчик 3\./ }).click()
-  await expect(page.getByRole('button', { name: 'Пройти ещё раз' })).toBeEnabled()
-  expect(await readStarts(page)).toEqual([])
+  await page.getByRole('button', { name: 'Открыть подарок' }).click()
+  await expect(page.getByRole('button', { name: 'Хватаю!' })).toBeEnabled()
+  expect((await readStarts(page)).filter(event => event.track === 'reveal')).toEqual([])
 })
 
-test('проигрывает эффекты только при событиях и прекращает их по mute', async ({ page }) => {
+test('проигрывает эффекты только при соответствующих событиях', async ({ page }) => {
   await observeAudio(page)
   await page.goto('./')
   const restore = async (step: string) => {
     await page.evaluate(step => {
-      localStorage.setItem('room27:sound:v1', '1')
       localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step }))
     }, step)
     await page.reload()
@@ -155,20 +145,18 @@ test('проигрывает эффекты только при событиях
   await page.getByRole('button', { name: 'Сырничек', exact: true }).click()
   await expect.poll(async () => hasDuration(await effects(), 2.71)).toBe(true)
   const purr = (await effects()).find(event => hasDuration([event], 2.71))
-  expect(purr).toMatchObject({ pose: 'pleased', bubble: 'Сырничек!', trayOpen: false })
+  expect(purr).toMatchObject({ pose: 'pleased', bubble: 'Опа, сырничек!', trayOpen: false })
   expect((await effects()).filter(event => hasDuration([event], 2.71))).toHaveLength(1)
-  await soundButton(page).click()
-  await expect.poll(async () => (await readAudio(page)).some(event => event.event === 'stop' && event.track === 'effect')).toBe(true)
 
   await restore('safe')
   await page.getByRole('button', { name: 'Панель сейфа' }).click()
-  const code = page.getByLabel('Четыре цифры. Но в правильном ли они порядке?')
+  const code = page.getByLabel('Код сейфа')
   await code.fill('2701')
   await code.press('Enter')
   await expect(page.getByText('Не открылся.', { exact: false })).toBeVisible()
   expect(await effects()).toEqual([])
   await code.fill('1207')
-  await page.getByLabel('Четыре цифры. Но в правильном ли они порядке?').press('Enter')
+  await page.getByLabel('Код сейфа').press('Enter')
   await expect.poll(async () => hasDuration(await effects(), 1.75)).toBe(true)
   expect((await effects()).find(event => hasDuration([event], 1.75))?.safeOpen).toBe(true)
 })

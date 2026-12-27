@@ -12,7 +12,6 @@ export type Effect = keyof typeof effectFiles
 const soundFiles = { ambience, reveal, ...effectFiles }
 type Track = 'ambience' | 'reveal'
 
-const preferenceKey = 'room27:sound:v1'
 export const revealBeatSeconds = 0.65
 const loopCrossfadeSeconds = 0.18
 const volume: Record<Track, number> = { ambience: 0.24, reveal: 0.55 }
@@ -24,22 +23,6 @@ const buffers: Partial<Record<keyof typeof soundFiles, Promise<AudioBuffer | und
 let playing: { track: Track; source?: AudioBufferSourceNode; gain?: GainNode } | undefined
 const effects = new Map<Effect, { source?: AudioBufferSourceNode }>()
 let effectsWarming = false
-
-export function readSoundPreference() {
-  try {
-    return localStorage.getItem(preferenceKey) === '1'
-  } catch {
-    return false
-  }
-}
-
-export function saveSoundPreference(enabled: boolean) {
-  try {
-    localStorage.setItem(preferenceKey, enabled ? '1' : '0')
-  } catch {
-    // Playback stays available for this visit when preferences cannot be saved.
-  }
-}
 
 function blendLoopSeam(buffer: AudioBuffer) {
   const overlap = Math.round(buffer.sampleRate * loopCrossfadeSeconds)
