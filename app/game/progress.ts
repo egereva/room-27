@@ -1,0 +1,84 @@
+import { bellPhrase, orders, stars, startingRings, treats } from './puzzles'
+import type { TreatId } from './puzzles'
+import type { FragmentId } from './scenes'
+
+const progressKey = 'room27:progress:v1'
+export const steps = ['intro', 'street', 'street-open', 'reception', 'reception-awake', 'key', 'corridor', 'corridor-open', 'room', 'atlas', 'note', 'safe', 'safe-open', 'personal', 'pass-open', 'bells', 'reveal'] as const
+export type Step = typeof steps[number]
+
+export const fragmentSteps: Record<FragmentId, Step> = { entry: 'street-open', terminal: 'key', lock: 'corridor-open', atlas: 'note' }
+
+export interface Progress {
+  version: 4
+  reward: FragmentId | null
+  step: Step
+  order: string[]
+  layout: string[]
+  rings: [number, number, number]
+  tried: TreatId[]
+  starCount: number
+  bellCount: number
+  heardPhrase: boolean
+}
+
+export function newProgress(): Progress {
+  return { version: 4, reward: null, step: 'intro', order: [], layout: [], rings: [...startingRings], tried: [], starCount: 0, bellCount: 0, heardPhrase: false }
+}
+
+const isTreat = (value: unknown): value is TreatId => treats.some(treat => treat.id === value)
+
+function boundedCount(value: unknown, limit: number) {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= limit ? value : 0
+}
+
+export function readProgress(): Progress {
+  const defaults = newProgress()
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(progressKey) ?? 'null')
+    if (!saved || typeof saved !== 'object' || !('step' in saved) || !steps.some(step => step === saved.step)) return defaults
+    const data = saved as Partial<Progress> & { version?: number }
+    let step = saved.step as Step
+    const version = 'version' in saved ? saved.version : undefined
+    if (version !== 4 && version !== 3) {
+      if (version === 2) {
+        if (step === 'safe') step = 'note'
+        if (step === 'personal') step = 'safe-open'
+        if (!['intro', 'street', 'street-open', 'reception', 'key', 'corridor', 'corridor-open', 'room', 'atlas', 'note', 'safe-open', 'bells', 'reveal'].includes(step)) return defaults
+      } else {
+        const early: Step[] = ['intro', 'street', 'reception', 'key', 'corridor']
+        const later: Step[] = ['room', 'personal', 'reveal']
+        return { ...defaults, step: early.includes(step) ? step : later.includes(step) ? 'room' : 'intro' }
+      }
+    }
+
+    if (step === 'bells' && data.heardPhrase === true && data.bellCount === bellPhrase.length) step = 'reveal'
+    const choices = step === 'street' ? orders.entry : step === 'reception-awake' ? orders.terminal : []
+    const validatedOrder = (value: unknown) => Array.isArray(value)
+      ? [...new Set(value.filter(id => choices.some(item => item.id === id)))] : []
+    const layout = validatedOrder(data.layout)
+    const currentLayout = version === 4 || version === 3
+    const validRings = currentLayout && step === 'corridor' && Array.isArray(data.rings) && data.rings.length === 3
+      && data.rings.every(value => Number.isInteger(value) && value >= 0 && value <= 3) && data.rings.some(value => value !== 0)
+    return {
+      ...defaults, step,
+      reward: version === 4 && data.reward && fragmentSteps[data.reward] === step ? data.reward : null,
+      order: currentLayout ? validatedOrder(data.order) : [],
+      layout: currentLayout && layout.length === choices.length ? layout : [],
+      rings: validRings ? [...data.rings!] : defaults.rings,
+      tried: step === 'room' && Array.isArray(data.tried) ? [...new Set(data.tried.filter(isTreat))] : [],
+      starCount: step === 'atlas' ? boundedCount(data.starCount, stars.length) : 0,
+      bellCount: step === 'bells' && version === 4 && data.heardPhrase === true ? boundedCount(data.bellCount, bellPhrase.length - 1) : 0,
+      heardPhrase: step === 'bells' && data.heardPhrase === true,
+    }
+  } catch {
+    return defaults
+  }
+}
+
+export function saveProgress(progress: Progress) {
+  try {
+    localStorage.setItem(progressKey, JSON.stringify(progress))
+  } catch {
+    // The current playthrough still works when browser storage is unavailable.
+  }
+}

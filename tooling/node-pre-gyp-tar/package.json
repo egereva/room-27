@@ -1,0 +1,9 @@
+{
+  "name": "room27-node-pre-gyp-tar",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.cjs",
+  "dependencies": {
+    "tar8": "npm:tar@8.2.2"
+  }
+}

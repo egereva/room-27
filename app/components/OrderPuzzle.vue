@@ -1,0 +1,39 @@
+<script setup lang="ts">
+import type { OrderItem, OrderKind } from '../game/puzzles'
+import macros from '../../ROOM27-playtest-upgrade/assets/macro-food-icons.png?url'
+import burpees from '../../ROOM27-playtest-upgrade/assets/santa-burpee-grid.png?url'
+
+const props = defineProps<{ kind: OrderKind; items: readonly OrderItem[]; picked: string[]; suggested?: string }>()
+const emit = defineEmits<{ pick: [id: string]; undo: []; clear: []; check: [] }>()
+const byId = computed(() => new Map(props.items.map(item => [item.id, item])))
+const art = computed(() => props.kind === 'entry' ? macros : burpees)
+
+function sprite(item: OrderItem | undefined) {
+  if (!item) return undefined
+  return { backgroundPosition: `${item.tile % 3 * 50}% ${item.tile < 3 ? '0%' : '100%'}` }
+}
+</script>
+
+<template>
+  <div class="order-puzzle" :class="`order-${kind}`" :style="{ '--order-art': `url(${art})` }">
+    <div class="order-options" aria-label="Варианты для выбора">
+      <button
+        v-for="item in items" :key="item.id" type="button" class="order-option"
+        :class="{ 'order-suggested': suggested === item.id }" :disabled="picked.includes(item.id)"
+        :aria-label="item.share ? `${item.label} ${item.share}` : item.label" :data-item="item.id" @click="emit('pick', item.id)"
+      >
+        <span class="order-tile" aria-hidden="true" :style="sprite(item)" />
+        <span v-if="item.share" class="order-caption" aria-hidden="true">{{ item.label }} <b>{{ item.share }}</b></span>
+        <span v-if="picked.includes(item.id)" class="order-number" aria-hidden="true">{{ picked.indexOf(item.id) + 1 }}</span>
+      </button>
+    </div>
+    <ol v-if="picked.length" class="order-picked" aria-label="Выбранный порядок">
+      <li v-for="id in picked" :key="id" :data-item="id"><span class="order-tile" :style="sprite(byId.get(id))" aria-hidden="true" /><span class="sr-only">{{ byId.get(id)?.label }}</span></li>
+    </ol>
+    <div class="order-actions">
+      <button class="quiet-button" type="button" :disabled="!picked.length" @click="emit('undo')">Отменить</button>
+      <button class="quiet-button" type="button" :disabled="!picked.length" @click="emit('clear')">Очистить</button>
+      <button class="primary-button" type="button" :disabled="picked.length !== items.length" @click="emit('check')">Проверить</button>
+    </div>
+  </div>
+</template>

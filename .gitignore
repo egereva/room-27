@@ -1,0 +1,17 @@
+node_modules/
+.nuxt/
+.output/
+test-results/
+playwright-report/
+.DS_Store
+dist
+screenshots/
+.env
+.env.*
+!.env.pages
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+.npmrc

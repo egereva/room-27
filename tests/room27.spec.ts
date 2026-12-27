@@ -1,0 +1,460 @@
+import { readFile } from 'node:fs/promises'
+import { expect, test } from '@playwright/test'
+import type { Page, TestInfo } from '@playwright/test'
+
+const door = (page: Page) => page.getByRole('button', { name: 'Входная дверь' })
+const cat = (page: Page) => page.getByRole('button', { name: 'Рыжий кот' })
+const dialog = (page: Page) => page.getByRole('dialog')
+const help = (page: Page) => page.getByRole('button', { name: 'Автопомощь' })
+const hint = (page: Page) => page.getByRole('button', { name: 'Подсказка' })
+const close = (page: Page) => page.getByRole('button', { name: 'Закрыть окно' })
+const check = (page: Page) => page.getByRole('button', { name: 'Проверить', exact: true })
+const position = (page: Page, id: number) => page.getByRole('button', { name: new RegExp(`^Колокольчик ${id}\\.`) })
+
+// Bounds measured on the supplied illustrations, expressed as left, right, top, bottom.
+const positions = {
+  street: { cat: [37, 49, 69, 82], entry: [67, 82, 38, 63], panel: [88, 92, 44, 49] },
+  reception: { terminal: [33, 54, 39, 51], bell: [26, 31, 48, 52], lift: [77, 95, 26, 51], cat: [64, 82, 63, 79] },
+  corridor: { door: [53, 74, 30, 50], lock: [60, 68, 40, 45], cat: [58, 68, 51, 60] },
+  room: { container: [55, 61, 43, 49], papers: [19, 34, 51, 55], cat: [73, 89, 56, 63], atlas: [33, 43, 17, 26], fridge: [82, 93, 38, 47] },
+} as const
+
+async function checkTargets(page: Page, scene: keyof typeof positions, ids = Object.keys(positions[scene])) {
+  const frame = page.locator(`[data-scene=${scene}]`)
+  const targets = frame.locator('[data-target]')
+  await expect(frame.locator('.scene-cat img')).toHaveCount(1)
+  await expect(targets).toHaveCount(ids.length)
+  await expect(targets.first()).toBeEnabled()
+  await expect.poll(() => frame.locator('.scene-art').evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+
+  const boxes = await frame.evaluate(frame => {
+    const art = frame.querySelector<HTMLImageElement>('.scene-art')!
+    const image = art.getBoundingClientRect()
+    return [...frame.querySelectorAll<HTMLButtonElement>('[data-target]')].map(button => {
+      const box = button.getBoundingClientRect()
+      const x = box.left + box.width / 2
+      const y = box.top + box.height / 2
+      return {
+        id: button.dataset.target!, x: (x - image.left) * 100 / image.width, y: (y - image.top) * 100 / image.height,
+        width: box.width, height: box.height,
+        hit: document.elementFromPoint(x, y)?.closest('button') === button,
+        visible: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
+        pageFits: document.documentElement.scrollHeight === innerHeight && document.documentElement.scrollWidth === innerWidth,
+        ratioError: Math.abs(image.width / image.height - art.naturalWidth / art.naturalHeight),
+      }
+    })
+  })
+
+  const bounds = positions[scene] as Record<string, readonly number[]>
+  expect(boxes.map(box => box.id).sort()).toEqual([...ids].sort())
+  for (const box of boxes) {
+    const [left, right, top, bottom] = bounds[box.id]
+    expect(box.x, `${scene}/${box.id} x`).toBeGreaterThanOrEqual(left)
+    expect(box.x, `${scene}/${box.id} x`).toBeLessThanOrEqual(right)
+    expect(box.y, `${scene}/${box.id} y`).toBeGreaterThanOrEqual(top)
+    expect(box.y, `${scene}/${box.id} y`).toBeLessThanOrEqual(bottom)
+    expect(box.width).toBeGreaterThanOrEqual(44)
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    expect(box.ratioError).toBeLessThan(.001)
+    expect(box.hit, `${scene}/${box.id} has a clear tap target`).toBe(true)
+    expect(box.visible).toBe(true)
+    expect(box.pageFits).toBe(true)
+  }
+}
+
+async function screenshot(page: Page, info: TestInfo, name: string) {
+  if (!process.env.ROOM27_SCREENSHOTS) return
+  await page.evaluate(async () => {
+    const images = [...document.images].filter(img => !img.hidden && img.getClientRects().length > 0)
+    await Promise.all(images.map(img => img.decode()))
+  })
+  await page.screenshot({ animations: 'disabled', path: `${process.env.ROOM27_SCREENSHOTS}/${info.project.name}-${name}.png` })
+}
+
+
+const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' })
+const status = (page: Page) => page.locator('.location-text [role=status]')
+const choice = (page: Page, id: string) => dialog(page).locator(`.order-option[data-item=${id}]`)
+const burpee = ['floor', 'plank', 'press', 'return', 'jump']
+const macros = ['fat', 'protein', 'carbs']
+const bellOrder = [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]
+
+async function selectSequence(page: Page, ids: string[]) {
+  for (const id of ids) await choice(page, id).click()
+  await check(page).click()
+}
+
+async function finishBells(page: Page, prefix = 0) {
+  await help(page).click()
+  for (const id of bellOrder.slice(prefix)) {
+    await expect(page.locator('.bell-hint')).toHaveAttribute('aria-label', new RegExp(`^Колокольчик ${id}\\.`))
+    await position(page, id).click()
+  }
+  await expect(page.getByRole('heading', { name: 'Сертификат на урок игры на барабанах' })).toBeVisible()
+}
+
+async function feed(page: Page, name: string, isMobile: boolean) {
+  const treat = dialog(page).getByRole('button', { name, exact: true })
+  if (isMobile) await treat.tap()
+  else await treat.click()
+  await expect(dialog(page)).toHaveCount(0)
+}
+
+async function checkTray(page: Page) {
+  const options = dialog(page).locator('.treat-option')
+  await expect(options).toHaveCount(4)
+  for (const [index, name] of ['Рыба', 'Сыр', 'Печенье', 'Сырничек'].entries()) {
+    const option = options.nth(index)
+    await expect(option).toHaveAttribute('aria-label', name)
+    const box = await option.evaluate(button => {
+      const rect = button.getBoundingClientRect()
+      const art = button.parentElement!.querySelector('img')!.getBoundingClientRect()
+      const x = rect.left + rect.width / 2
+      const y = rect.top + rect.height / 2
+      return { x: (x - art.left) / art.width, y: (y - art.top) / art.height, hit: document.elementFromPoint(x, y) === button, width: rect.width, height: rect.height }
+    })
+    expect(box.hit).toBe(true)
+    expect(box.width).toBeGreaterThanOrEqual(44)
+    expect(box.height).toBeGreaterThanOrEqual(44)
+    expect(box.x).toBeCloseTo(index % 2 === 0 ? .32 : .67, 1)
+    expect(box.y).toBeCloseTo(index < 2 ? .29 : .665, 1)
+  }
+}
+
+async function showHiddenNumber(page: Page, count: number) {
+  await button(page, `Фрагменты кода: ${count} из 4`).click()
+  await expect(dialog(page).locator('.fragment-token:not(.missing)')).toHaveCount(count)
+  await expect(dialog(page).locator('.fragment-token.missing')).toHaveCount(4 - count)
+  await close(page).click()
+}
+
+async function expectReward(page: Page, id: string, symbol: string, digit: string) {
+  const reward = dialog(page).locator(`.reward-card[data-source=${id}]`)
+  await expect(reward.locator('.reward-symbol')).toHaveText(symbol)
+  await expect(reward.locator('.reward-digit')).toHaveText(digit)
+}
+
+async function pasteCode(page: Page, code: string) {
+  await page.getByRole('spinbutton').first().evaluate((element, code) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text', code)
+    element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+  }, code)
+}
+
+test('проходит весь маршрут без звука, восстанавливает задачи и выдаёт демофайл', async ({ page, isMobile }, info) => {
+  test.setTimeout(95000)
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.goto('./')
+  await expect(page.getByRole('heading', { name: 'ROOM 27' })).toBeVisible()
+  await expect(button(page, 'Звук')).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.locator('body')).not.toContainText(/барабан|сертификат/i)
+  await expect(page.locator('meta[name=description]')).not.toHaveAttribute('content', /барабан|сертификат/i)
+  await button(page, 'Без звука').press('Enter')
+  await expect(page.locator('.cat-bubble')).toHaveText('Ну наконец-то. Пойдём, тут кое-что есть')
+  await checkTargets(page, 'street')
+  await expect(page.locator('.scene-art')).toHaveAttribute('src', /street-no-cat/)
+  await door(page).click()
+  await expect(dialog(page)).toHaveCount(0)
+  await expect(page.locator('.cat-bubble')).toHaveText('Сначала нужно открыть дверь')
+  await cat(page).click()
+  await expect(page.locator('.cat-bubble')).toContainText('Сначала нужно открыть дверь')
+  await screenshot(page, info, 'street')
+  const entry = button(page, 'Входная панель')
+  if (isMobile) await entry.tap()
+  else await entry.click()
+  await expect(dialog(page)).toContainText('Расставь доли БЖУ')
+  await expect(dialog(page)).not.toContainText(/ккал|грамм|вычисл/)
+  const macroTiles = dialog(page).locator('.order-option')
+  expect(await macroTiles.evaluateAll(tiles => tiles.map(tile => (tile as HTMLElement).dataset.item))).not.toEqual(macros)
+  await expect(choice(page, 'fat')).toContainText('20%')
+  await expect(choice(page, 'protein')).toContainText('30%')
+  await expect(choice(page, 'carbs')).toContainText('50%')
+  await screenshot(page, info, 'macros')
+  await selectSequence(page, [...macros].reverse())
+  await expect(dialog(page)).toContainText('Не совсем')
+  await button(page, 'Отменить').click()
+  await button(page, 'Очистить').click()
+  await selectSequence(page, macros)
+  await expectReward(page, 'entry', '◇', '2')
+  await expect(dialog(page)).toContainText('Запомни эту цифру. Ещё пригодится')
+  await screenshot(page, info, 'reward-2')
+  await page.reload()
+  await expectReward(page, 'entry', '◇', '2')
+  await button(page, 'Дальше').click()
+  await expect(page.locator('[data-scene=street]')).toBeVisible()
+  await expect(door(page)).toHaveClass(/hotspot-guide/)
+  await showHiddenNumber(page, 1)
+  await door(page).click()
+
+  await checkTargets(page, 'reception')
+  await expect(page.locator('.scene-art')).toHaveAttribute('src', /reception-clean/)
+  const terminal = button(page, 'Терминал')
+  await terminal.click()
+  await expect(status(page)).toHaveText('Нет сигнала.')
+  await expect(dialog(page)).toHaveCount(0)
+  await button(page, 'Лифт').click()
+  await expect(status(page)).toContainText('электронный ключ')
+  await button(page, 'Колокольчик на стойке').click()
+  await expect(dialog(page)).toHaveCount(0)
+  await expect(terminal).toHaveClass(/hotspot-guide/)
+  await screenshot(page, info, 'terminal-awake')
+  await page.reload()
+  await terminal.click()
+  const poses = dialog(page).locator('.order-option')
+  await expect(poses).toHaveCount(5)
+  const shuffled = await poses.evaluateAll(tiles => tiles.map(tile => (tile as HTMLElement).dataset.item))
+  expect(shuffled).not.toEqual(burpee)
+  await expect(dialog(page)).not.toContainText(/присед|упор|прыж/)
+  for (const pose of await poses.all()) expect((await pose.boundingBox())?.width).toBeGreaterThanOrEqual(82)
+  await screenshot(page, info, 'burpee')
+  await selectSequence(page, [...burpee].reverse())
+  await expect(dialog(page)).toContainText('Дед Мороз немного запутался')
+  await help(page).click()
+  await expect(choice(page, 'floor')).toHaveClass(/order-suggested/)
+  await choice(page, 'floor').click()
+  await page.reload()
+  await terminal.click()
+  expect(await poses.evaluateAll(tiles => tiles.map(tile => (tile as HTMLElement).dataset.item))).toEqual(shuffled)
+  await expect(dialog(page).getByRole('listitem')).toHaveAttribute('data-item', 'floor')
+  await selectSequence(page, burpee.slice(1))
+  await expectReward(page, 'terminal', '▣', '7')
+  await button(page, 'Дальше').click()
+  await expect(button(page, 'Лифт')).toBeFocused()
+  await button(page, 'Лифт').click()
+
+  await checkTargets(page, 'corridor')
+  await expect(page.locator('.scene-art')).toHaveAttribute('src', /corridor-clean/)
+  await screenshot(page, info, 'corridor')
+  const roomDoor = button(page, 'Дверь комнаты 27')
+  const lock = button(page, 'Круглый замок')
+  await roomDoor.click()
+  await expect(dialog(page)).toHaveCount(0)
+  await expect(status(page)).toContainText('Дверь заперта')
+  await lock.click()
+  await expect(dialog(page).locator('.dial-ring i.aligned')).toHaveCount(0)
+  await screenshot(page, info, 'ring-lock')
+  await button(page, /Внешнее кольцо. Метка снизу/).click()
+  await page.reload()
+  await lock.click()
+  await button(page, /Внешнее кольцо. Метка слева/).click()
+  for (let turn = 0; turn < 3; turn++) await button(page, /^Среднее кольцо/).click()
+  await button(page, /^Внутреннее кольцо/).click()
+  await expectReward(page, 'lock', '◎', '0')
+  await button(page, 'Дальше').click()
+  await expect(roomDoor).toHaveClass(/hotspot-guide/)
+  await showHiddenNumber(page, 3)
+  await roomDoor.click()
+
+  await checkTargets(page, 'room', ['cat', 'fridge'])
+  await expect(page.locator('.scene-art')).toHaveAttribute('src', /room-clean/)
+  const fridge = button(page, 'Красный холодильник')
+  const atlas = button(page, 'Звёздный атлас')
+  const note = button(page, 'Записка на столе')
+  const safe = button(page, 'Панель сейфа')
+  const pose = page.locator('.scene-frame[data-scene=room] .scene-cat')
+  await expect(pose).toHaveAttribute('data-pose', 'hungry')
+  const seat = await pose.boundingBox()
+  await expect(fridge.locator('.hotspot-mark')).toHaveCSS('visibility', 'hidden')
+  await cat(page).click()
+  await expect(page.locator('.cat-bubble')).toHaveText('Без перекуса не работаю. Поищи тут что-нибудь сносное')
+  await screenshot(page, info, 'room-hungry')
+  for (const [treat, response] of [['Рыба', 'Ну… банально'], ['Сыр', 'Почти… но нет'], ['Печенье', 'Не угадала'], ['Сырничек', 'Сырничек!']]) {
+    if (isMobile) await fridge.tap()
+    else await fridge.click()
+    if (treat === 'Рыба') {
+      await checkTray(page)
+      await screenshot(page, info, 'treat-tray')
+    }
+    await feed(page, treat, isMobile)
+    await expect(page.locator('.cat-bubble')).toHaveText(response)
+    if (treat !== 'Сырничек') await expect(pose).toHaveAttribute('data-pose', 'hungry')
+  }
+  await expect(pose).toHaveAttribute('data-pose', 'pleased')
+  await expect(atlas).toHaveCount(0)
+  await screenshot(page, info, 'room-pleased')
+  await expect(pose).toHaveAttribute('data-pose', 'fed')
+  const fedSeat = await pose.boundingBox()
+  expect(fedSeat?.y).toBe(seat?.y)
+  await expect(page.locator('.cat-bubble')).toHaveText('Ну вот. Теперь можно и поработать. Взгляни на звёзды')
+  await checkTargets(page, 'room', ['cat', 'fridge', 'atlas'])
+  await expect(atlas).toHaveClass(/hotspot-guide/)
+  await expect(note).toHaveCount(0)
+  await screenshot(page, info, 'room-fed')
+  await atlas.click()
+  await expect(dialog(page).locator('.sky-dust')).toHaveCount(43)
+  await expect(dialog(page).locator('.sky-line')).toHaveCount(0)
+  await expect(dialog(page).locator('.sky-star')).toHaveCount(1)
+  await expect(dialog(page).getByLabel('Узнаёшь созвездие?')).toHaveCount(0)
+  await screenshot(page, info, 'atlas-before')
+  await button(page, 'Звезда 1').press('Enter')
+  await expect(button(page, 'Звезда 1')).toHaveCount(0)
+  await expect(button(page, 'Звезда 2')).toBeFocused()
+  await button(page, 'Звезда 2').click()
+  await page.reload()
+  await atlas.click()
+  await expect(dialog(page).locator('.sky-line')).toHaveCount(1)
+  await button(page, 'Отменить звезду').click()
+  for (let number = 2; number <= 5; number++) await button(page, `Звезда ${number}`).click()
+  const answer = dialog(page).getByLabel('Узнаёшь созвездие?')
+  await expect(answer).toBeVisible()
+  await expect(dialog(page).locator('.sky-line')).toHaveCount(4)
+  await screenshot(page, info, 'atlas-after')
+  await answer.fill('Орион')
+  await check(page).click()
+  await expect(dialog(page)).toContainText('Атлас пока молчит')
+  await answer.fill(' CASsiopeia ')
+  await check(page).click()
+  await expectReward(page, 'atlas', '✦', '1')
+  await button(page, 'Дальше').click()
+  await expect(note).toHaveClass(/hotspot-guide/)
+  await expect(safe).toHaveCount(0)
+  await showHiddenNumber(page, 4)
+  await note.click()
+  await expect(dialog(page).getByRole('listitem')).toHaveText(['✦Начни со звёзд', '◇Вернись к порогу', '◎Вспомни три кольца', '▣А звонок оставь напоследок'])
+  await screenshot(page, info, 'note')
+  await button(page, 'Закрыть записку').click()
+  await expect(safe).toHaveClass(/hotspot-guide/)
+  await checkTargets(page, 'room')
+  await safe.click()
+  await expect(dialog(page)).not.toContainText(/2701|ресепшена|атлас/i)
+  await screenshot(page, info, 'safe-code')
+  const code = dialog(page).getByLabel('Четыре цифры. Но в правильном ли они порядке?')
+  await code.fill('2701')
+  await code.press('Enter')
+  await expect(dialog(page)).toContainText('Не открылся')
+  await button(page, 'Записка').click()
+  await expect(dialog(page).getByRole('listitem').first()).toHaveAttribute('data-source', 'atlas')
+  await button(page, 'Инвентарь').click()
+  await expect(dialog(page).locator('.fragment-digit')).toHaveText(['2', '7', '0', '1'])
+  await expect(code).toHaveValue('2701')
+  await code.fill('1207')
+  await code.press('Enter')
+  await expect(dialog(page).getByRole('heading', { name: 'Открытый сейф' })).toBeVisible()
+  await expect(page.locator('.cat-bubble')).toHaveText('Так-так. Это уже кое-что интересное')
+  await screenshot(page, info, 'safe-open')
+  await expect(dialog(page).getByRole('spinbutton')).toHaveCount(0)
+  await page.reload()
+  const envelope = button(page, 'Открыть конверт')
+  if (isMobile) await envelope.tap()
+  else await envelope.click()
+  await expect(dialog(page).getByRole('heading', { name: 'Последний замок' })).toBeVisible()
+  await page.reload()
+  const wheels = dialog(page).getByRole('spinbutton')
+  await expect(wheels).toHaveCount(8)
+  await expect(dialog(page)).not.toContainText(/день|месяц|год|ДДММ/i)
+  await button(page, 'Открыть').click()
+  await expect(dialog(page)).toContainText('Нет, не подходит. Попробуй вспомнить')
+  await hint(page).click()
+  await expect(dialog(page)).toContainText('Эти цифры связаны с твоим рождением')
+  await hint(page).click()
+  await expect(dialog(page)).toContainText('В демо используй 01012000')
+  await wheels.first().press('ArrowRight')
+  await expect(wheels.nth(1)).toBeFocused()
+  await wheels.nth(1).press('ArrowUp')
+  await expect(wheels.nth(1)).toHaveAttribute('aria-valuenow', '1')
+  await screenshot(page, info, 'last-lock')
+  await pasteCode(page, '01012000')
+  expect(await wheels.evaluateAll(items => items.map(item => item.getAttribute('aria-valuenow')).join(''))).toBe('01012000')
+  await button(page, 'Открыть').click()
+  await expect(dialog(page)).toContainText('Замок открыт')
+  await button(page, 'Дальше').click()
+  await expect(page.getByRole('heading', { name: 'Колокольчики' })).toBeVisible()
+  await expect(page.locator('body')).not.toContainText(/барабан|сертификат/i)
+  await screenshot(page, info, 'bells')
+  await button(page, 'Показать мелодию').click()
+  await expect(button(page, 'Показать ещё раз')).toBeEnabled({ timeout: 8000 })
+  await position(page, 1).click()
+  await expect(page.locator('.bell-status')).toContainText('Не совпало')
+  await position(page, 3).click()
+  await position(page, 3).click()
+  await page.reload()
+  await expect(page.locator('.bell-progress .done')).toHaveCount(2)
+  for (const id of bellOrder.slice(2)) await position(page, id).click()
+  await expect(button(page, /^Скачать сертификат/)).toBeEnabled()
+  await expect(page.locator('[data-scene=reveal] .scene-cat img')).toHaveCount(1)
+  await expect(page.locator('[data-scene=reveal] .scene-art')).toHaveAttribute('src', /rooftop-clean/)
+  await screenshot(page, info, 'reveal')
+  const downloadEvent = page.waitForEvent('download')
+  await button(page, /^Скачать сертификат/).click()
+  const download = await downloadEvent
+  expect(download.suggestedFilename()).toBe('ROOM27-DEMO.html')
+  expect(await readFile(await download.path(), 'utf8')).toContain('Демонстрационный файл. Недействителен')
+  await button(page, 'Я сохранила сертификат').click()
+  await page.reload()
+  await expect(page.getByText('Подарок уже нашёл свою владелицу')).toBeVisible()
+  await expect(button(page, /^Скачать сертификат/)).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('повторяет игру после claimed и использует статичные позы в reduced motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('./?dev=1')
+  await page.evaluate(() => {
+    localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'reveal' }))
+    localStorage.setItem('room27:demo-claimed:v1', '1')
+  })
+  await page.reload()
+  await button(page, 'Пройти ещё раз').click()
+  await button(page, 'Без звука').click()
+  await expect.poll(() => page.locator('.scene-cat img').evaluate(img => (img as HTMLImageElement).currentSrc)).toMatch(/cat-festive-idle.*\.png/)
+  await button(page, 'Входная панель').click()
+  await selectSequence(page, macros)
+  await button(page, 'Дальше').click()
+  await door(page).click()
+  await button(page, 'Колокольчик на стойке').click()
+  await button(page, 'Терминал').click()
+  await selectSequence(page, burpee)
+  await button(page, 'Дальше').click()
+  await button(page, 'Лифт').click()
+  await button(page, 'Круглый замок').click()
+  for (let ring = 0; ring < 3; ring++) await help(page).click()
+  await button(page, 'Дальше').click()
+  await button(page, 'Дверь комнаты 27').click()
+  await button(page, 'Красный холодильник').click()
+  await feed(page, 'Сырничек', false)
+  await expect.poll(() => page.locator('.scene-cat img').evaluate(img => (img as HTMLImageElement).currentSrc)).toMatch(/cat-pleased.*\.png/)
+  await expect.poll(() => page.locator('.scene-cat img').evaluate(img => (img as HTMLImageElement).currentSrc)).toMatch(/cat-fed.*\.png/)
+  await button(page, 'Звёздный атлас').click()
+  for (let number = 1; number <= 5; number++) await button(page, `Звезда ${number}`).click()
+  await help(page).click()
+  await button(page, 'Дальше').click()
+  await button(page, 'Записка на столе').click()
+  await button(page, 'Закрыть записку').click()
+  await button(page, 'Панель сейфа').click()
+  await dialog(page).getByLabel('Четыре цифры. Но в правильном ли они порядке?').fill('1207')
+  await button(page, 'Открыть').click()
+  await button(page, 'Открыть конверт').click()
+  await expect(dialog(page).getByRole('spinbutton')).toHaveCount(0)
+  await button(page, 'Открыть').click()
+  await button(page, 'Дальше').click()
+  await expect(page.getByRole('heading', { name: 'Колокольчики' })).toBeVisible()
+  await button(page, 'Показать мелодию').click()
+  await expect(button(page, 'Показать ещё раз')).toBeEnabled({ timeout: 8000 })
+  await finishBells(page)
+  await expect(page.getByText('Подарок уже нашёл свою владелицу')).toBeVisible()
+  await button(page, 'Настройки').click()
+  await button(page, 'Сбросить демо целиком').click()
+  await expect(button(page, /^Начать/)).toBeVisible()
+  expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBeNull()
+})
+
+test('переносит цифру 0 из старого коридора, сохраняет claimed и восстанавливает испорченные данные', async ({ page }) => {
+  await page.clock.install()
+  await page.goto('./')
+  await page.evaluate(() => {
+    localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 2, step: 'room' }))
+    localStorage.setItem('room27:demo-claimed:v1', '1')
+  })
+  await page.reload()
+  await showHiddenNumber(page, 3)
+  await expect(button(page, 'Записка на столе')).toHaveCount(0)
+  await expect(button(page, 'Красный холодильник')).not.toHaveClass(/hotspot-fridge-glow/)
+  await page.clock.fastForward(22510)
+  await expect(button(page, 'Красный холодильник')).toHaveClass(/hotspot-fridge-glow/)
+  expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBe('1')
+  await page.evaluate(() => localStorage.setItem('room27:progress:v1', '{сломано'))
+  await page.reload()
+  await expect(button(page, /^Начать/)).toBeVisible()
+})

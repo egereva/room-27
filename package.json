@@ -1,0 +1,28 @@
+{
+  "name": "room27",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "nuxt dev --host 127.0.0.1",
+    "build": "nuxt generate",
+    "build:pages": "nuxt generate --dotenv .env.pages",
+    "typecheck": "nuxt typecheck",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "nuxt": "4.7.1",
+    "tar": "file:tooling/node-pre-gyp-tar",
+    "vue": "^3.5.0",
+    "vue-router": "^4.6.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.64.0",
+    "typescript": "~5.9.3",
+    "vue-tsc": "^3.2.0"
+  },
+  "overrides": {
+    "@mapbox/node-pre-gyp": {
+      "tar": "$tar"
+    }
+  }
+}

@@ -1,0 +1,185 @@
+import { expect, test } from '@playwright/test'
+import type { Page, TestInfo } from '@playwright/test'
+
+const sequence = [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]
+const progressKey = 'room27:progress:v1'
+const hit = (page: Page, id: number) => page.getByRole('button', { name: new RegExp(`^Колокольчик ${id}\\.`) })
+const progress = (page: Page) => page.locator('.bell-progress .done')
+const phase = (page: Page) => page.locator('.bell-challenge')
+const reveal = (page: Page) => page.locator('[data-scene=reveal]')
+
+test.use({ trace: process.env.ROOM27_POLISH_TRACE ? 'on' : 'retain-on-failure' })
+
+async function restore(page: Page, step: string, version = 4) {
+  await page.evaluate(({ step, version, progressKey }) => {
+    localStorage.setItem(progressKey, JSON.stringify({ version, step }))
+  }, { step, version, progressKey })
+  await page.reload()
+}
+
+async function screenshot(page: Page, info: TestInfo, name: string) {
+  if (!process.env.ROOM27_SCREENSHOTS) return
+  await page.screenshot({ animations: 'disabled', path: `${process.env.ROOM27_SCREENSHOTS}/${info.project.name}-${name}.png` })
+}
+
+test('сбрасывает неверный ручной повтор, изолирует показы и открывает финал ровно раз', async ({ page }, info) => {
+  await page.clock.install()
+  await page.goto('./')
+  await restore(page, 'bells')
+  const show = page.getByRole('button', { name: 'Показать мелодию', exact: true })
+  const repeat = page.getByRole('button', { name: 'Показать ещё раз', exact: true })
+  const send = async (ids: number[]) => {
+    for (const id of ids) await hit(page, id).dispatchEvent('click')
+  }
+  await expect(phase(page)).toHaveAttribute('data-phase', 'idle')
+  await send(sequence)
+  await expect(progress(page)).toHaveCount(0)
+  await show.click()
+  await expect(phase(page)).toHaveAttribute('data-phase', 'showing')
+  await send(sequence)
+  await expect(progress(page)).toHaveCount(0)
+  await page.reload()
+  await expect(phase(page)).toHaveAttribute('data-phase', 'idle')
+
+  await show.click()
+  await page.clock.runFor(5350)
+  await expect(phase(page)).toHaveAttribute('data-phase', 'answer')
+  await send(Array<number>(11).fill(4))
+  await expect(progress(page)).toHaveCount(0)
+  await expect(reveal(page)).toHaveCount(0)
+  await send(sequence.slice(0, -1))
+  await expect(progress(page)).toHaveCount(10)
+  await send([4])
+  await expect(progress(page)).toHaveCount(0)
+  await expect(page.locator('.bell-status')).toContainText('Не совпало')
+  await screenshot(page, info, 'bells-error')
+  await send([3, 1, 3, 3, 1])
+  await expect(progress(page)).toHaveCount(0)
+  await send([3, 3])
+  await expect(progress(page)).toHaveCount(2)
+
+  await page.getByRole('button', { name: 'Медленный показ' }).click()
+  await repeat.click()
+  await expect(progress(page)).toHaveCount(0)
+  await send(sequence)
+  await expect(progress(page)).toHaveCount(0)
+  await page.clock.runFor(5350)
+  await expect(phase(page)).toHaveAttribute('data-phase', 'showing')
+  await screenshot(page, info, 'bells-repeat')
+  await page.clock.runFor(1850)
+  await expect(phase(page)).toHaveAttribute('data-phase', 'answer')
+  await page.getByRole('button', { name: 'Автопомощь' }).click()
+  await expect(page.locator('.bell-hint')).toHaveAttribute('aria-label', /^Колокольчик 3\./)
+  await expect(progress(page)).toHaveCount(0)
+  await page.getByRole('button', { name: 'Автопомощь' }).click()
+  await send(sequence.slice(0, 4))
+  await page.reload()
+  await expect(progress(page)).toHaveCount(4)
+  await send(sequence.slice(4))
+  await send([4, 1, 2, 3])
+  await expect(phase(page)).toHaveAttribute('data-phase', 'winning')
+  await page.clock.runFor(2000)
+  await expect(reveal(page)).toHaveCount(1)
+  await expect(page.getByRole('button', { name: 'Скачать сертификат' })).toBeVisible()
+  await expect(page.locator('.bell-challenge')).toHaveCount(0)
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).step, progressKey)).toBe('reveal')
+})
+
+test('выдаёт 2, показывает реакцию кота и сохраняет открытие сейфа', async ({ page }) => {
+  await page.goto('./')
+  await restore(page, 'street')
+  await page.getByRole('button', { name: 'Входная панель' }).click()
+  for (const id of ['fat', 'protein', 'carbs']) await page.locator(`.order-option[data-item=${id}]`).click()
+  await page.getByRole('button', { name: 'Проверить' }).click()
+  await expect(page.locator('.reward-card')).toContainText('◇')
+  await expect(page.locator('.reward-digit')).toHaveText('2')
+  await page.getByRole('button', { name: 'Дальше', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Входная дверь' })).toHaveClass(/hotspot-guide/)
+
+  await restore(page, 'room')
+  const fridge = page.getByRole('button', { name: 'Красный холодильник' })
+  const cake = page.getByRole('button', { name: 'Сырничек' })
+  const offer = async () => {
+    await fridge.click()
+    await cake.evaluate(element => {
+      const option = element as HTMLButtonElement
+      option.click()
+      option.click()
+    })
+  }
+  await offer()
+  await expect(page.locator('.scene-cat')).toHaveAttribute('data-pose', 'pleased')
+  await expect(page.locator('.cat-bubble')).toHaveText('Сырничек!')
+  await expect(page.getByRole('button', { name: 'Звёздный атлас' })).toHaveCount(0)
+  await expect(page.locator('.scene-cat')).toHaveAttribute('data-pose', 'fed')
+  await expect(page.getByRole('button', { name: 'Звёздный атлас' })).toHaveClass(/hotspot-guide/)
+
+  await restore(page, 'room')
+  await offer()
+  await expect(page.locator('.scene-cat')).toHaveAttribute('data-pose', 'pleased')
+  await expect(page.getByRole('button', { name: 'Звёздный атлас' })).toHaveCount(0)
+  await page.reload()
+  await expect(page.locator('.scene-cat')).toHaveAttribute('data-pose', 'fed')
+  await expect(page.getByRole('button', { name: 'Звёздный атлас' })).toBeVisible()
+  await expect(page.locator('.cat-bubble')).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  for (const [step, title] of [['safe', 'Сейф'], ['safe-open', 'Открытый сейф'], ['personal', 'Последний замок']]) {
+    await restore(page, step, 3)
+    if (step === 'safe') await page.getByRole('button', { name: 'Панель сейфа' }).click()
+    await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible()
+  }
+  await restore(page, 'personal', 2)
+  await expect(page.getByRole('button', { name: 'Открыть конверт' })).toBeVisible()
+})
+
+test('восемь колёс помещаются на 320 px и реагируют на клавиши, свайп и прокрутку', async ({ page, isMobile }, info) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.goto('./')
+  await restore(page, 'personal')
+  const wheels = page.getByRole('spinbutton')
+  await expect(wheels).toHaveCount(8)
+  const boxes = await wheels.evaluateAll(items => items.map(item => {
+    const rect = item.getBoundingClientRect()
+    return { top: rect.top, width: rect.width, height: rect.height, right: rect.right, left: rect.left }
+  }))
+  expect(new Set(boxes.map(box => box.top)).size).toBe(1)
+  expect(Math.max(...boxes.map(box => box.width)) - Math.min(...boxes.map(box => box.width))).toBeLessThan(1)
+  for (const box of boxes) {
+    expect(box.left).toBeGreaterThan(0)
+    expect(box.right).toBeLessThan(320)
+    expect(box.width).toBeGreaterThanOrEqual(24)
+    expect(box.height).toBeGreaterThanOrEqual(60)
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320)
+  const first = wheels.first()
+  await first.press('ArrowDown')
+  await expect(first).toHaveAttribute('aria-valuenow', '9')
+  await first.press('0')
+  await expect(first).toHaveAttribute('aria-valuenow', '0')
+
+  const box = (await first.boundingBox())!
+  const x = box.x + box.width / 2
+  const start = box.y + box.height * .74
+  const end = box.y + box.height * .23
+  if (isMobile) {
+    const session = await page.context().newCDPSession(page)
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: start }] })
+    await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y: end }] })
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await session.detach()
+    await expect(first).toHaveAttribute('aria-valuenow', '1')
+    await wheels.nth(1).tap({ position: { x: 9, y: 8 } })
+    await expect(wheels.nth(1)).toHaveAttribute('aria-valuenow', '1')
+  } else {
+    await page.mouse.move(x, start)
+    await page.mouse.down()
+    await page.mouse.move(x, end, { steps: 4 })
+    await page.mouse.up()
+    await expect(first).toHaveAttribute('aria-valuenow', '1')
+    await page.mouse.wheel(0, 64)
+    await expect(first).toHaveAttribute('aria-valuenow', '0')
+  }
+  await screenshot(page, info, 'last-lock-320')
+  await expect(page.locator('[data-scene=bells]')).toHaveCount(0)
+})
