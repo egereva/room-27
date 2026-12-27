@@ -3,7 +3,7 @@ import { texts } from '../data/texts'
 import frame from '../../ROOM27-polish/assets/last-lock-frame.png?url'
 import { demoCode } from '../game/gift'
 
-const props = defineProps<{ claimed: boolean; unlocked: boolean; demo: number; checking: boolean }>()
+const props = defineProps<{ claimed: boolean; unlocked: boolean; demoMode: boolean; demoFill: number; checking: boolean }>()
 const emit = defineEmits<{ verify: [value: string]; activate: []; continue: []; click: [] }>()
 const digits = ref(Array<number>(8).fill(0))
 const direction = ref('up')
@@ -12,7 +12,7 @@ let gesture: { index: number; pointer: number; x: number; y: number } | undefine
 let suppressedClick: number | undefined
 let lastWheelEvent = -Infinity
 
-watch(() => props.demo, demo => { if (demo) fill(demoCode) })
+watch(() => props.demoFill, value => { if (props.demoMode && value) fill(demoCode) })
 
 function fill(code: string) {
   const values = [...code].map(Number)
@@ -114,6 +114,6 @@ function submit() {
       <div v-else class="lock-frame lock-status" :style="{ '--lock-art': `url(${frame})` }"><span>{{ unlocked ? texts.room.personalLock.success : texts.ui.cardActive }}</span></div>
       <button type="submit" class="primary-button wide-button" :disabled="checking">{{ unlocked ? texts.room.personalLock.nextButton : texts.room.personalLock.openButton }} <span aria-hidden="true">→</span></button>
     </form>
-    <p v-if="!claimed && !unlocked" class="demo-note"><strong>{{ texts.ui.demo }}</strong> {{ texts.ui.demoHint }}</p>
+    <p v-if="demoMode && !claimed && !unlocked" class="demo-note"><strong>{{ texts.ui.demo }}</strong> {{ texts.ui.demoHint }}</p>
   </div>
 </template>

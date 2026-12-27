@@ -564,6 +564,10 @@ p, h1, h2, ol { margin: 0; }
 @keyframes bell-sway { 23% { transform: rotate(7deg); } 62% { transform: rotate(-4deg); } 100% { transform: rotate(0); } }
 .bell-flash { position: absolute; inset: 8% 2% 14%; border-radius: 50%; border: 1px solid var(--bell-color); pointer-events: none; opacity: .75; animation: bell-ripple .32s ease-out both; }
 @keyframes bell-ripple { from { opacity: .9; transform: scale(.85); } to { opacity: .42; transform: scale(1.03); } }
+@keyframes bell-glow { 0%, 100% { opacity: 0; } 32% { opacity: .9; } }
+@media (prefers-reduced-motion: reduce) {
+  .bell-flash { animation: bell-glow .28s ease both !important; }
+}
 .bell-progress { display: flex; justify-content: center; gap: 5px; margin-block: 8px 6px; }
 .bell-progress i { width: 7px; height: 3px; border-radius: 3px; background: #f4c18b3b; }
 .bell-progress .done { background: var(--teal); box-shadow: 0 0 8px #a6efe185; }

@@ -30,6 +30,7 @@ const claimed = ref(false)
 const developer = ref(false)
 const audioStarted = ref(false)
 const openingGift = ref(false)
+const demoMode = giftService.mode === 'demo'
 const downloadCooldown = ref(false)
 const panel = ref<Panel | null>(null)
 const sceneTitle = ref<HTMLElement>()
@@ -144,7 +145,7 @@ function refreshClaim(event: StorageEvent) {
 
 onMounted(async () => {
   progress.value = readProgress()
-  developer.value = new URLSearchParams(location.search).get('dev') === '1'
+  developer.value = demoMode && new URLSearchParams(location.search).get('dev') === '1'
   claimed.value = await giftService.isClaimed()
   ready.value = true
   if (progress.value.step === 'safe-open') open('open-safe')
@@ -563,7 +564,9 @@ function showHint() {
         hint.value = texts.feedback.starHint
       } else hint.value = (texts.feedback.atlasHints[Math.min(hintLevel.value - 1, 2)] ?? '')
       break
-    case 'personal': hint.value = hintLevel.value === 1 ? texts.room.personalLock.hint : texts.feedback.demoCode(demoCode); break
+    case 'personal':
+      hint.value = demoMode && hintLevel.value > 1 ? texts.feedback.demoCode(demoCode) : texts.room.personalLock.hint
+      break
   }
 }
 
@@ -606,6 +609,7 @@ function help() {
       input.value = 'Кассиопея'
       return submitCode()
     case 'personal':
+      if (!demoMode) return
       demoFill.value++
       hint.value = texts.feedback.demoFilled
       return
@@ -811,12 +815,12 @@ async function restart(resetClaim = false) {
         <img :src="openSafeArt" :alt="texts.ui.openSafeAlt" width="1536" height="1024" draggable="false">
         <button class="hotspot envelope-hotspot hotspot-guide" type="button" :aria-label="texts.ui.envelope" @click="openEnvelope"><span class="hotspot-mark" aria-hidden="true" /></button>
       </div>
-      <LastLock v-else-if="panel === 'personal'" :claimed="claimed" :unlocked="progress.step === 'pass-open'" :checking="working" :demo="demoFill" @verify="verifyPass" @activate="activatePass" @continue="go('bells')" @click="mechanismClick" />
+      <LastLock v-else-if="panel === 'personal'" :claimed="claimed" :unlocked="progress.step === 'pass-open'" :checking="working" :demo-mode="demoMode" :demo-fill="demoFill" @verify="verifyPass" @activate="activatePass" @continue="go('bells')" @click="mechanismClick" />
       <template v-else-if="panel === 'gift'">
         <div class="gift-letter">
           <p v-for="(paragraph, index) in texts.finale.congratulation" :key="index" :class="{ 'gift-first-hit': index === 3 }">{{ paragraph }}</p>
         </div>
-        <p class="gift-demo-mark">{{ texts.ui.demoPreview }}</p>
+        <p v-if="demoMode" class="gift-demo-mark">{{ texts.ui.demoPreview }}</p>
         <p v-if="claimed" class="claimed-note" role="status">{{ texts.finale.confirmed }}</p>
         <template v-else>
           <p class="gift-urgency">{{ texts.finale.urgency }}</p>
@@ -837,7 +841,7 @@ async function restart(resetClaim = false) {
         <p v-if="hint" class="inline-message hint-message" role="status">{{ hint }}</p>
         <div class="puzzle-help">
           <button class="quiet-button" type="button" @click="showHint">{{ texts.ui.hint }}</button>
-          <button class="quiet-button" type="button" :disabled="working" @click="help">{{ texts.ui.assist }}<span aria-hidden="true">↗</span></button>
+          <button v-if="panel !== 'personal' || demoMode" class="quiet-button" type="button" :disabled="working" @click="help">{{ texts.ui.assist }}<span aria-hidden="true">↗</span></button>
         </div>
       </template>
     </GameDialog>

@@ -1,4 +1,5 @@
 export interface GiftService {
+  readonly mode: 'demo' | 'private'
   isClaimed(): Promise<boolean>
   verify(code: string): Promise<boolean>
   download(): Promise<void>
@@ -19,6 +20,7 @@ async function isClaimed() {
 }
 
 export const giftService: GiftService = {
+  mode: 'demo',
   isClaimed,
   async verify(code) {
     return code.replace(/[.\s]/g, '') === demoCode
