@@ -262,6 +262,7 @@ function clickMechanism(audio: AudioContext) {
 }
 
 const bellGains = new Set<GainNode>()
+const bellDecaySeconds = .261
 let bellGeneration = 0
 
 export function stopBells() {
@@ -270,35 +271,35 @@ export function stopBells() {
   bellGains.clear()
 }
 
-export function playBellTone(hz: number, seconds: number) {
+export function playBellTone(hz: number) {
   const audio = context
   if (!audio) return
-  if (isRunning(audio)) return ringBell(audio, hz, seconds)
+  if (isRunning(audio)) return ringBell(audio, hz)
   const generation = bellGeneration
   const requestedAt = performance.now()
   void whenRunning(audio).then(running => {
     if (running && isRunning(audio) && generation === bellGeneration && performance.now() - requestedAt < 120) {
-      ringBell(audio, hz, seconds)
+      ringBell(audio, hz)
     }
   })
 }
 
-function ringBell(audio: AudioContext, hz: number, seconds: number) {
+function ringBell(audio: AudioContext, hz: number) {
   const now = audio.currentTime
-  const decay = Math.min(.55, seconds * .87)
   const gain = audio.createGain()
   gain.connect(audio.destination)
   bellGains.add(gain)
   for (const [ratio, amplitude, stretch] of [[1, .14, 1], [2.01, .045, .65], [2.76, .025, .48]] as const) {
+    const end = now + bellDecaySeconds * stretch
     const oscillator = audio.createOscillator()
     const tone = audio.createGain()
     oscillator.frequency.value = hz * ratio
     tone.gain.setValueAtTime(.0001, now)
     tone.gain.exponentialRampToValueAtTime(amplitude, now + .009)
-    tone.gain.exponentialRampToValueAtTime(.0001, now + decay * stretch)
+    tone.gain.exponentialRampToValueAtTime(.0001, end)
     oscillator.connect(tone).connect(gain)
     oscillator.start(now)
-    oscillator.stop(now + decay * stretch)
+    oscillator.stop(end)
     oscillator.onended = () => {
       oscillator.disconnect()
       tone.disconnect()

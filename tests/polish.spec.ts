@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page, TestInfo } from '@playwright/test'
+import { texts } from '../app/data/texts'
 
 const sequence = [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]
 const progressKey = 'room27:progress:v1'
@@ -122,6 +123,81 @@ test('подвешивает четыре колокольчика разных 
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
     await screenshot(page, info, `bells-${width}`)
   }
+})
+
+test('реплика на улице помещается под котом и не закрывает точки', async ({ page, isMobile }, info) => {
+  await page.goto('./')
+  await restore(page, 'street')
+  const widths = isMobile ? [320, 375, 390, 430] : [1440]
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: isMobile ? 700 : 900 })
+    await page.getByRole('button', { name: texts.hotspots.cat }).click()
+    const bubble = page.locator('.cat-bubble')
+    await expect(bubble).toHaveText(texts.street.cat)
+    const box = await bubble.evaluate(node => {
+      const scene = node.parentElement!
+      const frame = scene.getBoundingClientRect()
+      const cat = scene.querySelector('.scene-cat')!.getBoundingClientRect()
+      const rect = node.getBoundingClientRect()
+      const points = [...scene.querySelectorAll('.hotspot')].map(point => point.getBoundingClientRect())
+      return {
+        belowCat: rect.top >= cat.top,
+        fits: rect.left >= frame.left && rect.right <= frame.right && rect.bottom <= frame.bottom,
+        wide: rect.width >= frame.width * .6,
+        covered: points.some(point => rect.left < point.right && rect.right > point.left && rect.top < point.bottom && rect.bottom > point.top),
+      }
+    })
+    expect(box).toEqual({ belowCat: true, fits: true, wide: true, covered: false })
+    await screenshot(page, info, `street-bubble-${width}`)
+  }
+})
+
+test('восстанавливает старую попытку бёрпи и подсказывает новый кадр', async ({ page, isMobile }, info) => {
+  await page.goto('./')
+  await page.evaluate(key => {
+    localStorage.setItem(key, JSON.stringify({
+      version: 4, step: 'reception-awake', layout: ['return', 'plank', 'floor', 'jump', 'press'],
+      order: ['floor', 'plank', 'press', 'return', 'jump'],
+    }))
+  }, progressKey)
+  await page.reload()
+  await page.getByRole('button', { name: texts.hotspots.terminal, exact: true }).click()
+  const cards = page.locator('.order-option')
+  await expect(cards).toHaveCount(6)
+  const widths = isMobile ? [320, 375, 430, 390] : [1440]
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: isMobile ? 700 : 900 })
+    const boxes = await cards.evaluateAll(elements => elements.map(element => {
+      const { x, y, right } = element.getBoundingClientRect()
+      return { x, y, right }
+    }))
+    expect(new Set(boxes.map(box => box.x)).size).toBe(3)
+    expect(new Set(boxes.map(box => box.y)).size).toBe(2)
+    expect(boxes.every(box => box.x >= 0 && box.right <= width)).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  }
+  await expect(page.locator('.order-picked li')).toHaveCount(3)
+  await expect(page.getByRole('button', { name: texts.ui.check, exact: true })).toBeDisabled()
+  await expect(page.locator('[data-item=plank] .order-tile').first()).toHaveAttribute('data-motion', '←')
+  const rise = page.locator('.order-option[data-item=rise]')
+  await expect(rise.locator('.order-tile')).toHaveCSS('background-image', /santa-burpee-rise/)
+  await expect(rise.locator('.order-tile')).toHaveAttribute('data-motion', '↑')
+  await page.getByRole('button', { name: texts.ui.hint, exact: true }).click()
+  await expect(page.getByRole('dialog')).toContainText(texts.feedback.terminalMotionHint)
+  await page.getByRole('button', { name: texts.ui.assist, exact: true }).click()
+  await expect(rise).toHaveClass(/order-suggested/)
+  await page.getByRole('button', { name: texts.ui.assist, exact: true }).click()
+  await expect(page.locator('.order-picked li').last()).toHaveAttribute('data-item', 'rise')
+  await screenshot(page, info, 'burpee-six-frames')
+  await page.locator('.order-option[data-item=return]').click()
+  await page.locator('.order-option[data-item=jump]').click()
+  await page.getByRole('button', { name: texts.ui.check, exact: true }).click()
+  await expect(page.locator('.reward-digit')).toHaveText('7')
+  await page.reload()
+  await expect(page.locator('.reward-digit')).toHaveText('7')
+  await restore(page, 'key')
+  await page.getByRole('button', { name: texts.ui.fragmentCount(2) }).click()
+  await expect(page.locator('.fragment-digit')).toHaveText(['2', '7'])
 })
 
 test('выдаёт 2, показывает реакцию кота и сохраняет открытие сейфа', async ({ page }) => {

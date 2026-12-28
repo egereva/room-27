@@ -10,9 +10,10 @@ import RingLock from './components/RingLock.vue'
 import GameDialog from './components/GameDialog.vue'
 import OrderPuzzle from './components/OrderPuzzle.vue'
 import StarPuzzle from './components/StarPuzzle.vue'
+import Typewriter from './components/Typewriter.vue'
 import { demoClaimKey, demoCode, giftService, resetDemoClaim } from './game/gift'
 import { fragmentSteps, newProgress, readProgress, saveProgress, steps } from './game/progress'
-import type { Step } from './game/progress'
+import type { ReadableCopy, Step } from './game/progress'
 import { orders, shuffledOrder, stars, treats } from './game/puzzles'
 import type { OrderKind, TreatId } from './game/puzzles'
 import { containerCode, fragments, scenes } from './game/scenes'
@@ -96,6 +97,9 @@ const sceneOrder: Record<Step, SceneId> = {
 const sceneId = computed(() => sceneOrder[progress.value.step])
 const scene = computed(() => scenes[sceneId.value])
 const intro = computed(() => progress.value.step === 'intro')
+function markRead(copy: ReadableCopy) {
+  if (!progress.value.readCopy.includes(copy)) progress.value.readCopy.push(copy)
+}
 const atLeast = (step: Step) => steps.indexOf(progress.value.step) >= steps.indexOf(step)
 const fragmentCount = computed(() => fragments.filter(fragment => atLeast(fragmentSteps[fragment.id])).length)
 const guideTargets: Partial<Record<Step, Target>> = {
@@ -641,7 +645,7 @@ function showHint() {
   hintLevel.value++
   switch (panel.value) {
     case 'entry': hint.value = texts.street.puzzle.hint; break
-    case 'terminal': hint.value = texts.feedback.terminalHint; break
+    case 'terminal': hint.value = [texts.feedback.terminalHint, texts.feedback.terminalMotionHint].join('\n'); break
     case 'lock': hint.value = texts.feedback.lockHint; break
     case 'atlas':
       if (progress.value.starCount < stars.length) {
@@ -751,7 +755,7 @@ async function restart(resetClaim = false) {
     resetDemoClaim()
     claimed.value = false
   }
-  progress.value = newProgress()
+  progress.value = { ...newProgress(), readCopy: resetClaim ? [] : progress.value.readCopy }
   revealAnimation.value = false
   feedPhase.value = undefined
   openingGift.value = false
@@ -762,7 +766,8 @@ async function restart(resetClaim = false) {
   moving.value = false
   notice.value = ''
   await close(false)
-  startButton.value?.focus()
+  if (startButton.value?.disabled) document.querySelector<HTMLElement>('.invitation .typing-skip')?.focus()
+  else startButton.value?.focus()
 }
 </script>
 
@@ -802,8 +807,11 @@ async function restart(resetClaim = false) {
               <p class="intro-greeting">{{ texts.intro.greeting }}</p>
             </div>
             <div class="invitation-actions">
-              <p class="invitation-text">{{ texts.intro.story }}</p>
-              <button ref="startButton" type="button" class="primary-button start-button" @click="startGame">{{ texts.intro.start }} <span aria-hidden="true">→</span></button>
+              <Typewriter class="invitation-text" :blocks="[texts.intro.story]" :read="progress.readCopy.includes('intro')" @finish="markRead('intro')">
+                <template #actions="{ done }">
+                  <button ref="startButton" type="button" class="primary-button start-button typing-action" :disabled="!done" @click="startGame">{{ texts.intro.start }} <span aria-hidden="true">→</span></button>
+                </template>
+              </Typewriter>
             </div>
           </div>
           <BellChallenge
@@ -888,8 +896,11 @@ async function restart(resetClaim = false) {
         </form>
       </template>
       <template v-else-if="panel === 'papers'">
-        <ParchmentNote />
-        <button class="primary-button wide-button" type="button" @click="close()">{{ texts.room.note.button }}</button>
+        <ParchmentNote :read="progress.readCopy.includes('note')" @finish="markRead('note')">
+          <template #actions="{ done }">
+            <button class="primary-button wide-button typing-action" type="button" :disabled="!done" @click="close()">{{ texts.room.note.button }}</button>
+          </template>
+        </ParchmentNote>
       </template>
       <FragmentInventory v-else-if="panel === 'fragments'" :count="fragmentCount" />
       <template v-else-if="panel === 'container'">
@@ -906,7 +917,7 @@ async function restart(resetClaim = false) {
           <button class="quiet-button" type="button" :aria-expanded="safeReference === 'papers'" @click="safeReference = safeReference === 'papers' ? undefined : 'papers'">{{ texts.ui.note }}</button>
           <button class="quiet-button" type="button" :aria-expanded="safeReference === 'fragments'" @click="safeReference = safeReference === 'fragments' ? undefined : 'fragments'">{{ texts.ui.inventory }}</button>
         </div>
-        <ParchmentNote v-if="safeReference === 'papers'" />
+        <ParchmentNote v-if="safeReference === 'papers'" @vue:mounted="markRead('note')" />
         <FragmentInventory v-if="safeReference === 'fragments'" :count="fragmentCount" />
       </template>
       <div v-else-if="panel === 'open-safe'" class="open-safe-art">
@@ -916,13 +927,14 @@ async function restart(resetClaim = false) {
       </div>
       <LastLock v-else-if="panel === 'personal'" :claimed="claimed" :unlocked="progress.step === 'pass-open'" :checking="working" :demo-mode="demoMode" :demo-fill="demoFill" @pointerup.capture="startAudio" @verify="verifyPass" @activate="activatePass" @continue="go('bells')" @click="mechanismClick" />
       <template v-else-if="panel === 'gift'">
-        <div class="gift-letter">
-          <p v-for="(paragraph, index) in texts.finale.congratulation" :key="index">{{ paragraph }}</p>
-        </div>
-        <div class="gift-actions">
-          <button ref="certificateButton" class="primary-button" type="button" @click="open('certificate')">{{ texts.finale.openCertificate }}</button>
-          <button type="button" class="restart-button" @click="restart()">{{ texts.finale.replay }}</button>
-        </div>
+        <Typewriter class="gift-letter" :blocks="texts.finale.congratulation" :read="progress.readCopy.includes('gift')" @finish="markRead('gift')">
+          <template #actions="{ done }">
+            <div class="gift-actions">
+              <button ref="certificateButton" class="primary-button typing-action" type="button" :disabled="!done" @click="open('certificate')">{{ texts.finale.openCertificate }}</button>
+              <button type="button" class="restart-button" @click="restart()">{{ texts.finale.replay }}</button>
+            </div>
+          </template>
+        </Typewriter>
       </template>
       <template v-else-if="panel === 'certificate'">
         <div ref="certificateViewport" class="certificate-viewport" :class="{ 'certificate-zoomed': certificateZoom }" :tabindex="certificateZoom ? 0 : undefined" :aria-label="texts.ui.demoPreview">

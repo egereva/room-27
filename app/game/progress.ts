@@ -5,6 +5,8 @@ import type { FragmentId } from './scenes'
 const progressKey = 'room27:progress:v1'
 export const steps = ['intro', 'street', 'street-open', 'reception', 'reception-awake', 'key', 'corridor', 'corridor-open', 'room', 'atlas', 'note', 'safe', 'safe-open', 'personal', 'pass-open', 'bells', 'reveal'] as const
 export type Step = typeof steps[number]
+const readableCopy = ['intro', 'note', 'gift'] as const
+export type ReadableCopy = typeof readableCopy[number]
 
 export const fragmentSteps: Record<FragmentId, Step> = { entry: 'street-open', terminal: 'key', lock: 'corridor-open', atlas: 'note' }
 
@@ -21,10 +23,11 @@ export interface Progress {
   heardPhrase: boolean
   giftOpened: boolean
   downloadStarted: boolean
+  readCopy: ReadableCopy[]
 }
 
 export function newProgress(): Progress {
-  return { version: 4, reward: null, step: 'intro', order: [], layout: [], rings: [...startingRings], tried: [], starCount: 0, bellCount: 0, heardPhrase: false, giftOpened: false, downloadStarted: false }
+  return { version: 4, reward: null, step: 'intro', order: [], layout: [], rings: [...startingRings], tried: [], starCount: 0, bellCount: 0, heardPhrase: false, giftOpened: false, downloadStarted: false, readCopy: [] }
 }
 
 const isTreat = (value: unknown): value is TreatId => treats.some(treat => treat.id === value)
@@ -58,13 +61,19 @@ export function readProgress(): Progress {
     const validatedOrder = (value: unknown) => Array.isArray(value)
       ? [...new Set(value.filter(id => choices.some(item => item.id === id)))] : []
     const layout = validatedOrder(data.layout)
+    const order = validatedOrder(data.order)
+    // The old layout had no rising phase. Keep selections made before that part of the exercise.
+    if (step === 'reception-awake' && layout.length === 5 && !layout.includes('rise')) {
+      const affected = order.findIndex(id => id === 'return' || id === 'jump')
+      if (affected >= 0) order.splice(affected)
+    }
     const currentLayout = version === 4 || version === 3
     const validRings = currentLayout && step === 'corridor' && Array.isArray(data.rings) && data.rings.length === 3
       && data.rings.every(value => Number.isInteger(value) && value >= 0 && value <= 3) && data.rings.some(value => value !== 0)
     return {
       ...defaults, step,
       reward: version === 4 && data.reward && fragmentSteps[data.reward] === step ? data.reward : null,
-      order: currentLayout ? validatedOrder(data.order) : [],
+      order: currentLayout ? order : [],
       layout: currentLayout && layout.length === choices.length ? layout : [],
       rings: validRings ? [...data.rings!] : defaults.rings,
       tried: step === 'room' && Array.isArray(data.tried) ? [...new Set(data.tried.filter(isTreat))] : [],
@@ -73,6 +82,7 @@ export function readProgress(): Progress {
       heardPhrase: step === 'bells' && data.heardPhrase === true,
       giftOpened: step === 'reveal' && data.giftOpened === true,
       downloadStarted: step === 'reveal' && data.giftOpened === true && data.downloadStarted === true,
+      readCopy: Array.isArray(data.readCopy) ? readableCopy.filter(id => data.readCopy!.includes(id)) : [],
     }
   } catch {
     return defaults

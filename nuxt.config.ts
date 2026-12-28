@@ -8,6 +8,7 @@ export default defineNuxtConfig({
     head: {
       title: texts.ui.brand,
       htmlAttrs: { lang: 'ru' },
+      link: [{ rel: 'icon', href: 'data:,' }],
       meta: [
         { name: 'theme-color', content: '#100e18' },
         { name: 'description', content: texts.ui.description },

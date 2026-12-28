@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test'
 import { texts } from '../app/data/texts'
 
 type AudioEvent = {
-  event: 'start' | 'stop' | 'blackout' | 'tone' | 'click'
+  event: 'start' | 'stop' | 'blackout' | 'tone' | 'click' | 'partial'
   track?: 'ambience' | 'reveal' | 'effect'
   time: number
   offset?: number
@@ -11,6 +11,8 @@ type AudioEvent = {
   seam?: number
   hz?: number
   duration?: number
+  envelope?: [number, number][]
+  waveform?: OscillatorType
   pose?: string
   bubble?: string
   trayOpen?: boolean
@@ -29,6 +31,22 @@ async function observeAudio(page: Page) {
     const originalStart = AudioBufferSourceNode.prototype.start
     const originalStop = AudioBufferSourceNode.prototype.stop
     const toneStart = OscillatorNode.prototype.start
+    const toneStop = OscillatorNode.prototype.stop
+    const nodeConnect = AudioNode.prototype.connect
+    const rampGain = AudioParam.prototype.exponentialRampToValueAtTime
+    const startTimes = new WeakMap<OscillatorNode, number>()
+    const toneGains = new WeakMap<OscillatorNode, AudioParam>()
+    const gainRamps = new WeakMap<AudioParam, [number, number][]>()
+    AudioParam.prototype.exponentialRampToValueAtTime = function (value, time) {
+      const ramps = gainRamps.get(this) ?? []
+      ramps.push([value, time])
+      gainRamps.set(this, ramps)
+      return rampGain.call(this, value, time)
+    }
+    AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
+      if (this instanceof OscillatorNode && args[0] instanceof GainNode) toneGains.set(this, args[0].gain)
+      return Reflect.apply(nodeConnect, this, args)
+    }
     AudioBufferSourceNode.prototype.start = function (...args) {
       if (this.buffer?.length === 1) return originalStart.apply(this, args)
       const track = this.loop ? 'ambience' : (this.buffer?.duration ?? 0) < 4 ? 'effect' : 'reveal'
@@ -45,8 +63,20 @@ async function observeAudio(page: Page) {
     }
     OscillatorNode.prototype.start = function (...args) {
       toneStart.apply(this, args)
+      startTimes.set(this, args[0] ?? 0)
       if (this.frequency.value < 650) window.room27AudioEvents.push({ event: 'tone', time: performance.now(), hz: this.frequency.value })
       if (this.type === 'triangle') window.room27AudioEvents.push({ event: 'click', time: performance.now() })
+    }
+    OscillatorNode.prototype.stop = function (time = 0) {
+      toneStop.call(this, time)
+      const start = startTimes.get(this)
+      const gain = toneGains.get(this)
+      if (this.type !== 'sine' || start === undefined || !gain) return
+      const round = (value: number) => Number(value.toFixed(5))
+      window.room27AudioEvents.push({
+        event: 'partial', time: performance.now(), hz: round(this.frequency.value), waveform: this.type,
+        duration: round(time - start), envelope: gainRamps.get(gain)?.map(([value, at]) => [value, round(at - start)]),
+      })
     }
     document.addEventListener('animationstart', event => {
       if (event.animationName === 'reveal-blackout') window.room27AudioEvents.push({ event: 'blackout', time: performance.now() })
@@ -102,6 +132,44 @@ test('проигрывает четыре высоты и ритм партит�
   await page.reload()
   await expect(page.getByRole('heading', { name: texts.finale.title })).toBeVisible()
   expect(await readStarts(page)).toEqual([])
+})
+
+test('обычный, медленный и ручной удары имеют один тембр, gain и затухание', async ({ page }) => {
+  await observeAudio(page)
+  await page.goto('./')
+  await restoreBells(page)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const phase = page.locator('.bell-challenge')
+  const take = () => page.evaluate(() => window.room27AudioEvents.splice(0))
+  const tones = (events: AudioEvent[]) => events.filter(event => event.event === 'tone')
+  const signatures = (events: AudioEvent[]) => events.filter(event => event.event === 'partial')
+    .map(({ hz, waveform, duration, envelope }) => ({ hz, waveform, duration, envelope }))
+
+  await button(texts.ui.show).click()
+  await expect(phase).toHaveAttribute('data-phase', 'answer', { timeout: 8000 })
+  const normal = await take()
+  await button(texts.ui.slow).click()
+  await button(texts.ui.repeat).click()
+  await expect(phase).toHaveAttribute('data-phase', 'answer', { timeout: 10000 })
+  const slow = await take()
+  const normalTones = tones(normal)
+  const slowTones = tones(slow)
+  expect(normalTones).toHaveLength(11)
+  expect(slowTones).toHaveLength(11)
+  const measure = (notes: AudioEvent[]) => notes[2].time - notes[0].time
+  expect(measure(slowTones) - measure(normalTones)).toBeGreaterThan(150)
+  expect(signatures(normal)).toHaveLength(33)
+  expect(signatures(slow)).toEqual(signatures(normal))
+  expect(signatures(normal)[0]).toMatchObject({ duration: .261, envelope: [[.14, .009], [.0001, .261]] })
+
+  for (const id of [3, 4, 1, 2]) {
+    await page.getByRole('button', { name: new RegExp(`^Колокольчик ${id}\\.`) }).click()
+    await expect(page.locator('.bell-lit')).toHaveAttribute('aria-label', new RegExp(`^Колокольчик ${id}\\.`))
+  }
+  const manual = await take()
+  const reference = signatures(normal)
+  expect(signatures(manual)).toEqual([0, 7, 8, 9].flatMap(index => reference.slice(index * 3, index * 3 + 3)))
+  expect([...normal, ...slow, ...manual].filter(event => event.event === 'click' || event.event === 'start')).toEqual([])
 })
 
 test('раскрывает подарок при ошибке загрузки финальной записи', async ({ page }) => {

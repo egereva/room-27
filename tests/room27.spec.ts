@@ -76,7 +76,7 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
 const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' })
 const status = (page: Page) => page.locator('.location-text [role=status]')
 const choice = (page: Page, id: string) => dialog(page).locator(`.order-option[data-item=${id}]`)
-const burpee = ['floor', 'plank', 'press', 'return', 'jump']
+const burpee = ['floor', 'plank', 'press', 'rise', 'return', 'jump']
 const macros = ['fat', 'protein', 'carbs']
 const bellOrder = [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]
 
@@ -160,9 +160,12 @@ test('проходит весь маршрут, восстанавливает �
   test.setTimeout(95000)
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => {
+    if (message.type() === 'error') errors.push(message.text())
+  })
   await page.goto('./')
   await expect(page.getByRole('heading', { name: 'ROOM 27' })).toBeVisible()
-  await expect(page.locator('.invitation').getByRole('button')).toHaveCount(1)
+  await expect(button(page, texts.intro.start)).toBeEnabled()
   await expect(page.locator('.invitation .eyebrow')).toHaveText(texts.intro.date)
   await expect(page.locator('.invitation')).toContainText(texts.intro.story)
   await expect(page.locator('.intro-greeting')).toHaveText(texts.intro.greeting)
@@ -235,7 +238,7 @@ test('проходит весь маршрут, восстанавливает �
   await terminal.click()
   await expect(dialog(page)).toContainText(texts.reception.puzzle.instruction)
   const poses = dialog(page).locator('.order-option')
-  await expect(poses).toHaveCount(5)
+  await expect(poses).toHaveCount(6)
   const shuffled = await poses.evaluateAll(tiles => tiles.map(tile => (tile as HTMLElement).dataset.item))
   expect(shuffled).not.toEqual(burpee)
   await expect(dialog(page)).not.toContainText(/присед|упор|прыж/)
@@ -449,7 +452,7 @@ test('проходит весь маршрут, восстанавливает �
   await button(page, 'Я сохранила').click()
   await page.reload()
   await button(page, texts.finale.openCertificate).click()
-  await expect(page.getByText('Уф. Кажется, спасли.')).toBeVisible()
+  await expect(page.getByText(texts.finale.confirmed)).toBeVisible()
   await expect(certificateLink).toBeEnabled()
   expect(errors).toEqual([])
 })
@@ -463,7 +466,7 @@ test('повторяет игру после claimed и использует с�
   })
   await page.reload()
   await button(page, 'Открыть подарок').click()
-  await button(page, 'Снова пошуметь').click()
+  await button(page, texts.finale.replay).click()
   await button(page, 'Погнали!').click()
   await expect.poll(() => page.locator('.scene-cat img').evaluate(img => (img as HTMLImageElement).currentSrc)).toMatch(/cat-festive-idle.*\.png/)
   await button(page, 'Входная панель').click()
@@ -501,7 +504,7 @@ test('повторяет игру после claimed и использует с�
   await expect(button(page, 'Показать ещё раз')).toBeEnabled({ timeout: 8000 })
   await finishBells(page)
   await button(page, texts.finale.openCertificate).click()
-  await expect(page.getByText('Уф. Кажется, спасли.')).toBeVisible()
+  await expect(page.getByText(texts.finale.confirmed)).toBeVisible()
   await close(page).click()
   await close(page).click()
   await button(page, 'Настройки').click()

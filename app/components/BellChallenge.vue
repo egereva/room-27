@@ -32,21 +32,20 @@ function saveAttempt(count: number, heard: boolean) {
   emit('attempt', { count, heard })
 }
 
-function ring(id: BellId, seconds: number) {
+function ring(id: BellId) {
   const bell = bells.find(bell => bell.id === id)
   if (!bell) return
   active.value = id
   flash.value++
   clearTimeout(glowTimer)
-  glowTimer = setTimeout(() => { active.value = null }, Math.min(280, seconds * 780))
-  playBellTone(bell.hz, seconds)
+  glowTimer = setTimeout(() => { active.value = null }, 320)
+  playBellTone(bell.hz)
 }
 
 function showPhrase() {
   if (phase.value === 'showing' || phase.value === 'winning') return
   clearTimeout(playbackTimer)
   clearTimeout(glowTimer)
-  stopBells()
   const run = ++generation
   phase.value = 'showing'
   saveAttempt(0, false)
@@ -62,16 +61,16 @@ function showPhrase() {
       message.value = texts.ui.yourTurn
       return
     }
-    const seconds = beat * event.beats
-    ring(event.id, seconds)
-    playbackTimer = setTimeout(() => note(index + 1), 1000 * (seconds + (index === bellPhrase.length - 1 ? beat / 2 : 0)))
+    ring(event.id)
+    const gap = beat * (event.beats + (index === bellPhrase.length - 1 ? .5 : 0))
+    playbackTimer = setTimeout(() => note(index + 1), 1000 * gap)
   }
   note(0)
 }
 
 function choose(id: BellId) {
   if (phase.value !== 'answer' || !next.value) return
-  ring(id, .3)
+  ring(id)
   if (id !== next.value.id) {
     saveAttempt(0, true)
     message.value = texts.ui.bellError
@@ -112,8 +111,13 @@ onBeforeUnmount(() => {
         <span class="bell-number" aria-hidden="true">{{ bell.id }}</span>
       </button>
     </div>
-    <div class="bell-progress" aria-hidden="true"><i v-for="(_, index) in bellPhrase" :key="index" :class="{ done: index < matched }" /></div>
-    <p class="bell-status" role="status">{{ phase === 'winning' ? texts.ui.bellSuccess : phase === 'showing' ? texts.ui.watch : message }} <span>{{ texts.ui.count(matched, bellPhrase.length) }}</span></p>
+    <div class="bell-result">
+      <div class="bell-progress" aria-hidden="true"><i v-for="(_, index) in bellPhrase" :key="index" :class="{ done: index < matched }" /></div>
+      <div class="bell-status" role="status">
+        <p class="bell-message">{{ phase === 'winning' ? texts.ui.bellSuccess : phase === 'showing' ? texts.ui.watch : message }}</p>
+        <p class="bell-count">{{ texts.ui.count(matched, bellPhrase.length) }}</p>
+      </div>
+    </div>
     <div class="bell-actions">
       <button class="primary-button" type="button" :disabled="phase === 'showing' || phase === 'winning'" @click="showPhrase">{{ phase === 'answer' ? texts.ui.repeat : texts.ui.show }}</button>
       <button class="quiet-button" type="button" :aria-pressed="slow" :disabled="phase === 'showing' || phase === 'winning'" @click="slow = !slow">{{ texts.ui.slow }}</button>

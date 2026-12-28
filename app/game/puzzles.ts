@@ -16,6 +16,7 @@ export const orders: Record<'entry' | 'terminal', readonly OrderItem[]> = {
     { id: 'floor', label: texts.cards.floor, tile: 0 },
     { id: 'plank', label: texts.cards.plank, tile: 1 },
     { id: 'press', label: texts.cards.press, tile: 2 },
+    { id: 'rise', label: texts.cards.rise, tile: 5 },
     { id: 'return', label: texts.cards.return, tile: 3 },
     { id: 'jump', label: texts.cards.jump, tile: 4 },
   ],
