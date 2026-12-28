@@ -7,6 +7,7 @@ export const steps = ['intro', 'street', 'street-open', 'reception', 'reception-
 export type Step = typeof steps[number]
 const readableCopy = ['intro', 'note', 'gift'] as const
 export type ReadableCopy = typeof readableCopy[number]
+export type StoryCopy = Exclude<ReadableCopy, 'note'>
 
 export const fragmentSteps: Record<FragmentId, Step> = { entry: 'street-open', terminal: 'key', lock: 'corridor-open', atlas: 'note' }
 
@@ -24,10 +25,11 @@ export interface Progress {
   giftOpened: boolean
   downloadStarted: boolean
   readCopy: ReadableCopy[]
+  readStory: Partial<Record<StoryCopy, string>>
 }
 
 export function newProgress(): Progress {
-  return { version: 4, reward: null, step: 'intro', order: [], layout: [], rings: [...startingRings], tried: [], starCount: 0, bellCount: 0, heardPhrase: false, giftOpened: false, downloadStarted: false, readCopy: [] }
+  return { version: 4, reward: null, step: 'intro', order: [], layout: [], rings: [...startingRings], tried: [], starCount: 0, bellCount: 0, heardPhrase: false, giftOpened: false, downloadStarted: false, readCopy: [], readStory: {} }
 }
 
 const isTreat = (value: unknown): value is TreatId => treats.some(treat => treat.id === value)
@@ -85,6 +87,10 @@ export function readProgress(): Progress {
       giftOpened: step === 'reveal' && data.giftOpened === true,
       downloadStarted: step === 'reveal' && data.giftOpened === true && data.downloadStarted === true,
       readCopy: Array.isArray(data.readCopy) ? readableCopy.filter(id => data.readCopy!.includes(id)) : [],
+      readStory: {
+        intro: typeof data.readStory?.intro === 'string' ? data.readStory.intro : undefined,
+        gift: typeof data.readStory?.gift === 'string' ? data.readStory.gift : undefined,
+      },
     }
   } catch {
     return defaults

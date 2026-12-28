@@ -715,32 +715,29 @@ p, h1, h2, ol { margin: 0; }
 .order-actions .quiet-button { padding-inline: .35rem; font-size: .78rem; }
 
 .macro-puzzle { margin-top: 8px; }
-.dialog-inner p.macro-instructions { color: var(--muted); font-size: .78rem; }
+.dialog-inner p.macro-instructions { margin: 3px 0 8px; color: var(--muted); font-size: .78rem; text-align: center; }
 .macro-plate {
   position: relative; isolation: isolate; width: min(100% - 9px, 310px); aspect-ratio: 1; margin: 0 auto;
   animation: plate-arrive .3s ease-out both;
 }
-.macro-plate > svg { display: block; width: 100%; overflow: visible; filter: drop-shadow(0 9px 13px #10081783); }
+.macro-plate > svg { display: block; width: 100%; pointer-events: none; filter: drop-shadow(0 9px 13px #10081783); }
 @keyframes plate-arrive { from { opacity: .35; transform: scale(.975); } to { opacity: 1; transform: scale(1); } }
-.macro-rim { fill: url(#plate-rim); stroke: #af79c0; stroke-width: 1.5; }
-.macro-track { fill: none; stroke: #f3b5f398; stroke-width: 1.5; stroke-dasharray: 1 4; }
-.macro-inner-rim { fill: #170f23; stroke: #cf8dda55; stroke-width: 1.2; }
 .macro-protein { --macro-accent: #a4f3e8; }
 .macro-fat { --macro-accent: #ffaed8; }
 .macro-carbs { --macro-accent: #cdc0ff; }
-.macro-slice { stroke: var(--macro-accent); stroke-width: 1.4; stroke-opacity: .72; transition: stroke-width .15s, stroke-opacity .15s; }
-.macro-suggested .macro-slice { stroke-width: 3; stroke-opacity: 1; }
-.macro-anchor { stroke: #ffe2ff; stroke-width: 2; stroke-linecap: round; opacity: .78; }
-.macro-hub { fill: #34204a; stroke: #eed0fb; stroke-width: 1.5; }
+.macro-slice { fill: var(--macro-accent); fill-opacity: .2; transition: fill-opacity .15s; }
+.macro-suggested .macro-slice { fill-opacity: .52; stroke: var(--macro-accent); stroke-width: 1.6; }
+.macro-divider { stroke: #fff0fb; stroke-width: 1.4; stroke-linecap: round; opacity: .85; }
+.macro-hub { fill: #39284e; stroke: #ffecfd; stroke-width: 1.2; }
 .macro-handle {
   position: absolute; translate: -50% -50%; display: grid; place-items: center;
   width: 44px; height: 44px; border: 0; border-radius: 50%; padding: 0;
   background: transparent; cursor: grab; touch-action: none;
 }
 .macro-handle > span {
-  display: block; width: 22px; aspect-ratio: 1; border-radius: 50%; border: 2px solid #fff0ff;
-  background: radial-gradient(circle, #f8d5fa 19%, #69457f 22%, #362348 72%);
-  box-shadow: 0 0 0 2px #2b193c, 0 0 13px #ffa4e4b0; transition: transform .16s ease, box-shadow .16s ease;
+  display: block; width: 16px; aspect-ratio: 1; border-radius: 50%; border: 1px solid #fff0ff;
+  background: radial-gradient(circle, #fff2ff 20%, #8a528a 28%, #412a54 70%);
+  box-shadow: 0 0 0 1px #351f48, 0 0 11px #ffa4e4b0; transition: transform .16s ease, box-shadow .16s ease;
 }
 .macro-handle:hover > span, .macro-handle-held > span { transform: scale(1.12); box-shadow: 0 0 0 2px #2b193c, 0 0 17px #e6aefbd1; }
 .macro-handle-held { cursor: grabbing; }

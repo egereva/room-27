@@ -17,7 +17,7 @@ import { useAssistClock } from './game/assistClock'
 import type { AssistPuzzle } from './game/assistClock'
 import { demoClaimKey, demoCode, giftService, resetDemoClaim } from './game/gift'
 import { fragmentSteps, newProgress, readProgress, saveProgress, steps } from './game/progress'
-import type { ReadableCopy, Step } from './game/progress'
+import type { ReadableCopy, Step, StoryCopy } from './game/progress'
 import { bellPhrase, orders, shuffledOrder, stars, treats } from './game/puzzles'
 import type { OrderKind, TreatId } from './game/puzzles'
 import { orderByShare, sharesForOrder } from './game/plate'
@@ -114,8 +114,26 @@ const activeAssistPuzzle = computed<AssistPuzzle | null>(() => {
 })
 const { isReady: assistReady, reset: resetAssist } = useAssistClock(() => activeAssistPuzzle.value)
 
+const storyBlocks = { intro: [texts.intro.story], gift: texts.finale.congratulation } as const
+function storyRevision(blocks: readonly string[]) {
+  let fingerprint = 2166136261
+  for (const character of JSON.stringify(blocks)) fingerprint = Math.imul(fingerprint ^ character.codePointAt(0)!, 16777619)
+  return (fingerprint >>> 0).toString(36)
+}
+const storyRevisions = { intro: storyRevision(storyBlocks.intro), gift: storyRevision(storyBlocks.gift) }
+
+function storyRead(copy: StoryCopy) {
+  return progress.value.readStory[copy] === storyRevisions[copy]
+}
+
 function markRead(copy: ReadableCopy) {
-  if (!progress.value.readCopy.includes(copy)) progress.value.readCopy.push(copy)
+  const { readCopy, readStory } = progress.value
+  if (readCopy.includes(copy) && (copy === 'note' || storyRead(copy))) return
+  progress.value = {
+    ...progress.value,
+    readCopy: readCopy.includes(copy) ? readCopy : [...readCopy, copy],
+    readStory: copy === 'note' ? readStory : { ...readStory, [copy]: storyRevisions[copy] },
+  }
 }
 const atLeast = (step: Step) => steps.indexOf(progress.value.step) >= steps.indexOf(step)
 const fragmentCount = computed(() => fragments.filter(fragment => atLeast(fragmentSteps[fragment.id])).length)
@@ -803,7 +821,7 @@ async function restart(resetClaim = false) {
   stopEffects()
   clearSceneTimers()
   if (resetClaim) resetActivation()
-  progress.value = { ...newProgress(), readCopy: resetClaim ? [] : progress.value.readCopy }
+  progress.value = { ...newProgress(), readCopy: !resetClaim && progress.value.readCopy.includes('note') ? ['note'] : [] }
   entryShares.value = sharesForOrder([])
   resetAssist()
   revealAnimation.value = false
@@ -857,7 +875,7 @@ async function restart(resetClaim = false) {
               <p class="intro-greeting">{{ texts.intro.greeting }}</p>
             </div>
             <div class="invitation-actions">
-              <Typewriter class="invitation-text" :blocks="[texts.intro.story]" :read="progress.readCopy.includes('intro')" @finish="markRead('intro')">
+              <Typewriter class="invitation-text" :blocks="storyBlocks.intro" :read="storyRead('intro')" @finish="markRead('intro')">
                 <template #actions="{ done }">
                   <button ref="startButton" type="button" class="primary-button start-button typing-action" :disabled="!done" @click="startGame">{{ texts.intro.start }} <span aria-hidden="true">→</span></button>
                 </template>
@@ -981,7 +999,7 @@ async function restart(resetClaim = false) {
       </div>
       <LastLock v-else-if="panel === 'personal'" :unlocked="progress.step === 'pass-open'" :checking="working" :demo-mode="demoMode" :demo-fill="demoFill" @pointerup.capture="startAudio" @verify="verifyPass" @continue="go('bells')" @click="mechanismClick" />
       <template v-else-if="panel === 'gift'">
-        <Typewriter class="gift-letter" :blocks="texts.finale.congratulation" :read="progress.readCopy.includes('gift')" @finish="markRead('gift')">
+        <Typewriter class="gift-letter" :blocks="storyBlocks.gift" :read="storyRead('gift')" @finish="markRead('gift')">
           <template #actions="{ done }">
             <div class="gift-actions">
               <button ref="certificateButton" class="primary-button typing-action" type="button" :disabled="!done" @click="open('certificate')">{{ texts.finale.openCertificate }}</button>
