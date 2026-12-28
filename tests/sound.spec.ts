@@ -42,7 +42,8 @@ async function observeAudio(page: Page) {
     const startTimes = new WeakMap<OscillatorNode, number>()
     const toneGains = new WeakMap<OscillatorNode, AudioParam>()
     const gainRamps = new WeakMap<AudioParam, [number, number][]>()
-    const bufferGains = new WeakMap<AudioParam, AudioBufferSourceNode>()
+    // Keep the gain wrappers alive because WebKit can recreate them between transitions.
+    const bufferGains = new Map<AudioParam, AudioBufferSourceNode>()
     AudioParam.prototype.exponentialRampToValueAtTime = function (value, time) {
       const ramps = gainRamps.get(this) ?? []
       ramps.push([value, time])

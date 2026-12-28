@@ -55,7 +55,7 @@ const feedback = ref('')
 const hint = ref('')
 const hintLevel = ref(0)
 const input = ref('')
-const entryShares = ref(sharesForOrder([]))
+const entryShares = computed(() => progress.value.plateShares ?? sharesForOrder(progress.value.order))
 const orderItems = computed(() => progress.value.layout.flatMap(id => orders.terminal.filter(item => item.id === id)))
 const suggested = ref<string>()
 const starAssist = ref(false)
@@ -210,7 +210,6 @@ function refreshClaim(event: StorageEvent) {
 
 onMounted(async () => {
   progress.value = readProgress()
-  if (progress.value.step === 'street') entryShares.value = sharesForOrder(progress.value.order)
   audioStatus.value = intro.value ? 'idle' : 'retry'
   telegramBrowser.value = /Telegram/i.test(navigator.userAgent)
   developer.value = demoMode && new URLSearchParams(location.search).get('dev') === '1'
@@ -405,7 +404,7 @@ async function close(restoreFocus = true) {
 }
 
 function setStep(step: Step, reward: FragmentId | null = null) {
-  progress.value = { ...progress.value, step, reward, order: [], layout: [] }
+  progress.value = { ...progress.value, step, reward, order: [], layout: [], plateShares: undefined }
 }
 
 function grantFragment(id: FragmentId) {
@@ -552,8 +551,7 @@ function clearOrder(all = false) {
 
 function updatePlate(shares: PlateShares) {
   if (progress.value.step !== 'street') return
-  entryShares.value = shares
-  progress.value.order = orderByShare(shares)
+  progress.value = { ...progress.value, plateShares: shares, order: orderByShare(shares) }
   feedback.value = ''
   suggested.value = undefined
 }
@@ -822,7 +820,6 @@ async function restart(resetClaim = false) {
   clearSceneTimers()
   if (resetClaim) resetActivation()
   progress.value = { ...newProgress(), readCopy: !resetClaim && progress.value.readCopy.includes('note') ? ['note'] : [] }
-  entryShares.value = sharesForOrder([])
   resetAssist()
   revealAnimation.value = false
   feedPhase.value = undefined

@@ -1,5 +1,7 @@
 import { bellPhrase, orders, stars, startingRings, treats } from './puzzles'
 import type { TreatId } from './puzzles'
+import { minimumShare, plateSectors } from './plate'
+import type { PlateShares } from './plate'
 import type { FragmentId } from './scenes'
 
 const progressKey = 'room27:progress:v1'
@@ -17,6 +19,7 @@ export interface Progress {
   step: Step
   order: string[]
   layout: string[]
+  plateShares?: PlateShares
   rings: [number, number, number]
   tried: TreatId[]
   starCount: number
@@ -36,6 +39,14 @@ const isTreat = (value: unknown): value is TreatId => treats.some(treat => treat
 
 function boundedCount(value: unknown, limit: number) {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= limit ? value : 0
+}
+
+function validPlateShares(value: PlateShares | undefined): value is PlateShares {
+  if (!value) return false
+  const shares = plateSectors.map(id => value[id])
+  const tolerance = 1e-10
+  return shares.every(share => Number.isFinite(share) && share >= minimumShare - tolerance)
+    && Math.abs(shares.reduce((total, share) => total + share, 0) - 1) < tolerance
 }
 
 export function readProgress(): Progress {
@@ -79,6 +90,7 @@ export function readProgress(): Progress {
       reward: version === 4 && data.reward && fragmentSteps[data.reward] === step ? data.reward : null,
       order: currentLayout ? order : [],
       layout: currentLayout && !needsShuffle ? layout : [],
+      plateShares: version === 4 && step === 'street' && validPlateShares(data.plateShares) ? data.plateShares : undefined,
       rings: validRings ? [...data.rings!] : defaults.rings,
       tried: step === 'room' && Array.isArray(data.tried) ? [...new Set(data.tried.filter(isTreat))] : [],
       starCount: step === 'atlas' ? boundedCount(data.starCount, stars.length) : 0,

@@ -18,11 +18,13 @@ async function openPlate(page: Page) {
   await button(page, texts.hotspots.panel).click()
 }
 
-test('границы тарелки двигаются мышью и касанием, доли сохраняют порядок после перезагрузки', async ({ page, isMobile, browserName }) => {
+test('границы тарелки двигаются мышью и касанием, доли восстанавливаются после перезагрузки', async ({ page, isMobile, browserName }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.setViewportSize({ width: 320, height: 640 })
   await page.clock.install()
   await openPlate(page)
+  await expect(page.getByRole('heading', { name: texts.street.puzzle.title, exact: true })).toBeVisible()
+  await expect(page.getByText(texts.street.puzzle.instruction, { exact: true })).toBeVisible()
   const plate = page.locator('.macro-plate')
   const sliders = page.getByRole('slider')
   const initial = Object.values(sharesForOrder([]))
@@ -78,9 +80,7 @@ test('границы тарелки двигаются мышью и касан�
   expect(await shares(page)).toEqual([42, 33, 25])
   await page.reload()
   await button(page, texts.hotspots.panel).click()
-  const [protein, fat, carbs] = await shares(page)
-  expect(carbs).toBeLessThan(fat!)
-  expect(fat).toBeLessThan(protein!)
+  expect(await shares(page)).toEqual([42, 33, 25])
   await sliders.first().press('End')
   await sliders.last().press('Home')
   const bounded = await shares(page)
@@ -97,6 +97,19 @@ test('границы тарелки двигаются мышью и касан�
   await button(page, texts.intro.start).click()
   await button(page, texts.hotspots.panel).click()
   await expect(page.locator('[data-share]')).toHaveText(['33,33%', '33,33%', '33,33%'])
+})
+
+test('старые попытки восстанавливаются по сохранённому порядку', async ({ page }) => {
+  await page.goto('./?dev=1')
+  const attempt = { version: 4, step: 'street', order: ['carbs', 'fat', 'protein'] }
+  for (const plateShares of [undefined, { protein: .6, fat: .3, carbs: .2 }]) {
+    await page.evaluate(({ key, saved }) => localStorage.setItem(key, JSON.stringify(saved)), {
+      key: progressKey, saved: { ...attempt, plateShares },
+    })
+    await page.reload()
+    await button(page, texts.hotspots.panel).click()
+    expect(await shares(page)).toEqual([56, 28, 16])
+  }
 })
 
 test('подсказка работает сразу, автопомощь сначала показывает сектор, затем регулирует долю', async ({ page }) => {
