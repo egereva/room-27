@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { texts } from '../app/data/texts'
 
 test('открывает два окна финала, увеличивает сертификат и повторно скачивает PDF', async ({ page, isMobile }) => {
-  await page.setViewportSize({ width: 320, height: 640 })
+  await page.setViewportSize({ width: 320, height: 540 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('./')
   await page.evaluate(() => localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'reveal' })))
@@ -15,10 +15,14 @@ test('открывает два окна финала, увеличивает с
   const confirm = page.getByRole('button', { name: texts.ui.confirm, exact: true })
   const close = page.getByRole('button', { name: texts.ui.close, exact: true })
   const preview = card.getByRole('img', { name: texts.ui.demoPreview })
+  const completion = card.getByText(texts.finale.completion, { exact: true })
+  const acknowledgement = card.getByText(texts.finale.confirmed, { exact: true })
   await expect(box).toBeEnabled()
   await expect(card).toHaveCount(0)
   await expect(box).not.toHaveClass(/roof-box-open/)
   await expect(page.locator('.roof-snow i').first()).toHaveCSS('animation-name', 'none')
+  expect(await box.evaluate(node => getComputedStyle(node, '::after').animationName)).toBe('none')
+  expect(await box.locator('span').evaluate(node => getComputedStyle(node, '::after').animationName)).toBe('none')
   await page.reload()
   await box.press('Enter')
   await expect(card.getByRole('heading', { name: texts.finale.title })).toBeVisible()
@@ -34,6 +38,8 @@ test('открывает два окна финала, увеличивает с
   else await certificate.click()
   await expect(card.getByRole('heading', { name: texts.finale.certificateTitle })).toBeVisible()
   await expect(card.getByText(texts.finale.urgency)).toBeVisible()
+  await expect(completion).toHaveCount(0)
+  await expect(acknowledgement).toHaveCount(0)
   await expect(confirm).toHaveCount(0)
   await expect(preview).toBeVisible()
   await expect.poll(() => preview.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(1800)
@@ -58,29 +64,85 @@ test('открывает два окна финала, увеличивает с
   const received = page.waitForEvent('download')
   await download.evaluate(element => {
     const link = element as HTMLAnchorElement
-    link.click()
-    link.click()
+    link.addEventListener('click', () => queueMicrotask(() => link.click()), { once: true })
   })
-  const pdf = (await readFile(await (await received).path())).toString('latin1')
-  expect(pdf).toMatch(/^%PDF-/)
-  expect(pdf).toContain('/MediaBox [0 0 900 600]')
-  expect(pdf).toMatch(/\/Width 1800\s+\/Height 1200/)
+  await download.click()
+  const pdf = await readFile(await (await received).path())
+  expect(pdf.equals(await readFile('app/assets/demo-certificate.pdf'))).toBe(true)
+  await expect(acknowledgement).toBeVisible()
+  await expect(completion).toBeVisible()
+  await expect(completion).toBeInViewport({ ratio: 1 })
+  expect(await completion.evaluate(node => node.scrollWidth)).toBe(await completion.evaluate(node => node.clientWidth))
+  expect(await card.evaluate(node => node.scrollWidth)).toBe(await card.evaluate(node => node.clientWidth))
   await expect(confirm).toBeEnabled()
   expect(files).toEqual(['ROOM27-DEMO.pdf'])
   expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBeNull()
 
   await page.reload()
   await certificate.click()
+  await expect(completion).toHaveCount(0)
   await expect(download).toBeEnabled()
   await expect(confirm).toBeEnabled()
   await confirm.click()
-  await expect(card.getByText(texts.finale.confirmed)).toBeVisible()
+  await expect(confirm).toHaveCount(0)
+  expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBe('1')
   await page.reload()
   await certificate.click()
-  await expect(card.getByText(texts.finale.confirmed)).toBeVisible()
+  await expect(completion).toHaveCount(0)
+  await expect(acknowledgement).toHaveCount(0)
+  await expect(card).not.toContainText('Сертификат уже активирован.')
   const repeated = page.waitForEvent('download')
   await download.click()
   expect((await repeated).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
+  await expect(completion).toBeVisible()
+  await expect(download).toBeEnabled()
+  const sameWindow = page.waitForEvent('download')
+  await download.click()
+  expect((await sameWindow).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
+})
+
+test('при появлении коробки ореол усиливается, блик проходит один раз и коробка остаётся доступной', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.addInitScript(() => {
+    localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'reveal', readCopy: ['gift'] }))
+  })
+  await page.goto('./')
+  const box = page.getByRole('button', { name: texts.finale.openGiftLabel })
+  const effect = await box.evaluate(node => {
+    const sprite = node.querySelector('span')!
+    const find = (name: string) => node.getAnimations({ subtree: true })
+      .find((animation): animation is CSSAnimation => animation instanceof CSSAnimation && animation.animationName === name)!
+    const halo = find('box-arrival')
+    const sheen = find('box-sheen')
+    for (const animation of [halo, sheen]) animation.pause()
+    const sample = (time: number) => {
+      halo.currentTime = time
+      sheen.currentTime = time
+      const glow = getComputedStyle(node, '::after')
+      const highlight = getComputedStyle(sprite, '::after')
+      return {
+        opacity: Number(glow.opacity), shine: Number(highlight.opacity), position: highlight.backgroundPosition,
+        haloPointer: glow.pointerEvents, sheenPointer: highlight.pointerEvents, mask: highlight.maskImage,
+      }
+    }
+    const result = {
+      start: sample(0), peak: sample(470), later: sample(780), settled: sample(1700),
+      iterations: [halo, sheen].map(animation => animation.effect!.getTiming().iterations),
+    }
+    sample(470)
+    return result
+  })
+  expect(effect.peak.opacity).toBeGreaterThan(effect.start.opacity + .4)
+  expect(effect.settled.opacity).toBeLessThan(effect.peak.opacity)
+  expect(effect.peak.shine).toBeGreaterThan(.5)
+  expect(effect.peak.position).not.toEqual(effect.later.position)
+  expect(effect.peak.mask).toContain('gift-box-states')
+  expect(effect.settled.shine).toBe(0)
+  expect(effect.iterations).toEqual([1, 1])
+  expect([effect.peak.haloPointer, effect.peak.sheenPointer]).toEqual(['none', 'none'])
+  await box.click()
+  await expect(page.getByRole('heading', { name: texts.finale.title })).toBeVisible()
 })
 
 test('тестовый сброс удаляет только активацию и позволяет снова подтвердить скачивание', async ({ page }) => {
@@ -101,7 +163,8 @@ test('тестовый сброс удаляет только активацию
   const certificate = page.getByRole('button', { name: texts.finale.openCertificate })
   const close = page.getByRole('button', { name: texts.ui.close })
   await certificate.click()
-  await expect(dialog.getByRole('status')).toContainText(texts.ui.certificateActive)
+  await expect(dialog.getByRole('status')).toBeEmpty()
+  await expect(dialog.getByRole('button', { name: texts.ui.confirm })).toHaveCount(0)
   await close.click()
   await close.click()
   const savedProgress = await page.evaluate(key => localStorage.getItem(key), progressKey)
@@ -118,10 +181,11 @@ test('тестовый сброс удаляет только активацию
 
   await page.reload()
   await certificate.click()
-  await expect(dialog.getByText(texts.ui.certificateActive)).toHaveCount(0)
+  await expect(dialog.getByRole('status')).toBeEmpty()
   const retry = page.waitForEvent('download')
   await dialog.getByRole('link', { name: texts.finale.download }).click()
   expect((await retry).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
   await dialog.getByRole('button', { name: texts.ui.confirm }).click()
-  await expect(dialog.getByRole('status')).toContainText(texts.ui.certificateActive)
+  await expect(dialog.getByRole('status')).toContainText(texts.finale.completion)
+  expect(await page.evaluate(key => localStorage.getItem(key), activationKey)).toBe('1')
 })

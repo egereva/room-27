@@ -17,6 +17,9 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
 }
 
 test('печатает кириллицу и цельные эмодзи, сохраняет переносы и позволяет пропустить печать', async ({ page }) => {
+  const epoch = Date.UTC(2027, 0, 1)
+  await page.clock.install({ time: epoch })
+  await page.clock.pauseAt(epoch + 1000)
   const copy = 'Привет, Ёж! 👩🏽‍🚀\nВторая строка.\n\nНовый абзац с <b>текстом</b>.'
   await page.route(/\.(?:js|ts)(?:\?.*)?$/, async route => {
     const response = await route.fetch()
@@ -46,6 +49,7 @@ test('печатает кириллицу и цельные эмодзи, сох
   await expect(invite.locator('p b')).toHaveCount(0)
   await expect(invite.locator('p > span > span').filter({ hasText: '👩🏽‍🚀' })).toHaveCount(1)
   await expect(start).toBeDisabled()
+  await page.clock.runFor(80)
   await expect.poll(() => invite.locator('.typing-pending').count()).toBeGreaterThan(0)
   const before = await invite.boundingBox()
   const actionBox = () => start.evaluate(node => node.getBoundingClientRect().toJSON())
@@ -68,6 +72,7 @@ test('печатает кириллицу и цельные эмодзи, сох
   await page.reload()
   await expect(invite).toHaveAttribute('data-typing', 'done')
   await expect(skip).toHaveCount(0)
+  await page.clock.runFor(1)
   await start.click()
   const bubble = page.locator('.cat-bubble')
   await expect(bubble).toHaveText(copy)
@@ -78,7 +83,9 @@ test('печатает кириллицу и цельные эмодзи, сох
 
 test('записка и поздравление сохраняют размеры, отменяют незавершённую печать и запоминают прочитанное', async ({ page, isMobile }, info) => {
   if (isMobile) await page.setViewportSize({ width: 320, height: 640 })
-  await page.clock.install()
+  const epoch = Date.UTC(2027, 0, 1)
+  await page.clock.install({ time: epoch })
+  await page.clock.pauseAt(epoch + 1000)
   await page.goto('./')
   await restore(page, 'note')
   const note = page.getByRole('button', { name: texts.hotspots.papers })
@@ -88,15 +95,23 @@ test('записка и поздравление сохраняют размер
   const skip = page.getByRole('button', { name: texts.ui.skipTyping })
   const close = dialog.getByRole('button', { name: texts.ui.close })
   const size = () => dialog.evaluate(node => ({ width: node.clientWidth, height: node.clientHeight }))
-  await note.click()
+  const openNote = async () => {
+    await expect(note).toBeEnabled()
+    await page.clock.runFor(1)
+    await note.click()
+  }
+  await openNote()
   await expect(paper).toHaveAttribute('data-typing', 'active')
   await expect(noteAction).toBeDisabled()
+  // Give clicks after a dialog mounts a later timestamp than Vue's new handlers.
+  await page.clock.runFor(1)
   await close.click()
   await page.clock.runFor(2500)
   await expect(dialog).toHaveCount(0)
-  await note.click()
+  await openNote()
   await expect(paper).toHaveAttribute('data-typing', 'active')
   const noteSize = await size()
+  await page.clock.runFor(1)
   if (isMobile) await skip.tap()
   else await skip.click()
   await expect(noteAction).toBeEnabled()
@@ -104,9 +119,10 @@ test('записка и поздравление сохраняют размер
   await screenshot(page, info, 'note-typed')
   await noteAction.click()
   await page.reload()
-  await note.click()
+  await openNote()
   await expect(paper).toHaveAttribute('data-typing', 'done')
   await expect(noteAction).toBeEnabled()
+  await page.clock.runFor(1)
   await close.click()
 
   await restore(page, 'reveal', true)
@@ -126,6 +142,7 @@ test('записка и поздравление сохраняют размер
   await expect(preview).toBeVisible()
   await preview.evaluate(image => (image as HTMLImageElement).decode())
   await screenshot(page, info, 'certificate-window')
+  await page.clock.runFor(1)
   await close.click()
   await expect(giftAction).toBeFocused()
   await expect(letter).toHaveAttribute('data-typing', 'done')

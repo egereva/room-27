@@ -45,7 +45,9 @@ const sceneTitle = ref<HTMLElement>()
 const startButton = ref<HTMLButtonElement>()
 const certificateButton = ref<HTMLButtonElement>()
 const certificateZoom = ref(false)
+const certificateCelebration = ref(false)
 const certificateViewport = ref<HTMLElement>()
+const certificateCompletion = ref<HTMLElement>()
 const feedback = ref('')
 const hint = ref('')
 const hintLevel = ref(0)
@@ -339,6 +341,7 @@ function open(next: Panel, target?: EventTarget | null) {
   hintLevel.value = 0
   input.value = ''
   certificateZoom.value = false
+  if (next === 'certificate') certificateCelebration.value = false
   panel.value = next
   armFridgeLight()
 }
@@ -739,6 +742,10 @@ function downloadCertificate(event: MouseEvent) {
     return
   }
   progress.value.downloadStarted = true
+  if (!certificateCelebration.value) {
+    certificateCelebration.value = true
+    void nextTick(() => certificateCompletion.value?.scrollIntoView({ block: 'nearest' }))
+  }
   downloadCooldown.value = true
   downloadTimer = setTimeout(() => { downloadCooldown.value = false }, 700)
 }
@@ -964,7 +971,12 @@ async function restart(resetClaim = false) {
           <a class="primary-button" :href="certificatePdf" download="ROOM27-DEMO.pdf" :aria-disabled="working || downloadCooldown" @click="downloadCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></a>
           <button v-if="progress.downloadStarted && !claimed" type="button" class="quiet-button" :disabled="working || downloadCooldown" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
         </div>
-        <p v-if="claimed" class="claimed-note" role="status">{{ texts.ui.certificateActive }} {{ texts.finale.confirmed }}</p>
+        <div role="status" aria-atomic="true">
+          <div v-if="certificateCelebration" class="certificate-celebration">
+            <p class="certificate-acknowledgement">{{ texts.finale.confirmed }}</p>
+            <p ref="certificateCompletion" class="certificate-completion">{{ texts.finale.completion }}</p>
+          </div>
+        </div>
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
       </template>
       <template v-else-if="panel === 'settings' && developer">

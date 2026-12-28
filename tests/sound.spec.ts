@@ -213,7 +213,7 @@ test('обычный, медленный и ручной удары имеют �
     .filter(event => event.event === 'click' || (event.event === 'start' && event.track !== 'ambience'))).toEqual([])
 })
 
-test('одна фоновая петля плавно меняет громкость с 7% до 1% на колокольчиках и обратно', async ({ page }) => {
+test('одна фоновая петля плавно меняет громкость с 5% до 1% на колокольчиках и обратно', async ({ page }) => {
   await observeAudio(page)
   await page.goto('./')
   await page.evaluate(() => {
@@ -222,7 +222,7 @@ test('одна фоновая петля плавно меняет громко�
   await page.reload()
   await page.getByRole('heading', { name: texts.room.personalLock.title }).click()
   const levels = async () => (await readAudio(page)).filter(event => event.event === 'music-ramp')
-  await expect.poll(async () => (await levels()).map(event => event.level)).toEqual([.07])
+  await expect.poll(async () => (await levels()).map(event => event.level)).toEqual([.05])
   await page.getByRole('button', { name: texts.room.personalLock.nextButton }).click()
   await expect.poll(async () => (await levels()).at(-1)?.level).toBe(.01)
   await page.getByRole('button', { name: texts.ui.show }).click()
@@ -233,7 +233,7 @@ test('одна фоновая петля плавно меняет громко�
   }
   await expect(page.getByRole('button', { name: texts.finale.openGiftLabel })).toBeEnabled()
   expect((await levels()).some(event => event.level === 0)).toBe(true)
-  await expect.poll(async () => (await levels()).at(-1)?.level, { timeout: 20000 }).toBe(.07)
+  await expect.poll(async () => (await levels()).at(-1)?.level, { timeout: 20000 }).toBe(.05)
   const ramps = await levels()
   expect(ramps.find(event => event.level === .01)?.duration).toBeGreaterThan(.4)
   expect(ramps.at(-1)?.duration).toBeGreaterThan(.4)
@@ -348,6 +348,8 @@ test('разблокирует звук в нажатии, повторяет з
   if (isMobile) await retry.tap()
   else await retry.click()
   await expect.poll(async () => (await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+  const musicLevels = async () => (await readAudio(page)).filter(event => event.event === 'music-ramp').map(event => event.level)
+  expect(await musicLevels()).toEqual([.05])
 
   const visibility = (hidden: boolean) => page.evaluate(hidden => {
     Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
@@ -360,6 +362,7 @@ test('разблокирует звук в нажатии, повторяет з
   await expect(page.locator('html')).toHaveAttribute('data-resumed', 'true')
   await expect(page.locator('.hud .sound-button')).toHaveAttribute('data-audio', 'ready')
   expect((await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+  expect(await musicLevels()).toEqual([.05])
 
   await page.reload()
   await expect(page.locator('[data-target=panel]')).toBeVisible()
@@ -367,4 +370,11 @@ test('разблокирует звук в нажатии, повторяет з
   await retry.click()
   await retry.click()
   await expect.poll(async () => (await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+  expect(await musicLevels()).toEqual([.05])
+
+  await restoreBells(page)
+  await retry.click()
+  await retry.click()
+  await expect.poll(async () => (await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+  expect(await musicLevels()).toEqual([.01])
 })

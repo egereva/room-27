@@ -91,7 +91,8 @@ export const texts = {
     zoomIn: 'Увеличить сертификат',
     zoomOut: 'Уменьшить сертификат',
     download: 'Хватаю!',
-    confirmed: 'Славно:)',
+    confirmed: 'Славно.',
+    completion: 'Подарок нашёл своего адресата.',
     replay: 'Сброс к началу',
   },
   ui: {
@@ -113,7 +114,7 @@ export const texts = {
     envelope: 'Открыть конверт', openSafeAlt: 'Открытый сейф с опечатанным конвертом и гостиничной картой',
     sky: 'Карта звёздного неба', star: (index: number) => 'Звезда ' + index, undoStar: 'Отменить звезду',
     wheels: 'Восемь цифровых колёс', wheel: (index: number) => 'Колесо ' + index,
-    certificateActive: 'Сертификат уже активирован.', demoHint: 'Используй вымышленный код. Он есть в подсказке.',
+    demoHint: 'Используй вымышленный код. Он есть в подсказке.',
     ringControls: 'Управление кольцами', rings: ['Внешнее кольцо', 'Среднее кольцо', 'Внутреннее кольцо'],
     ringDirections: ['сверху', 'справа', 'снизу', 'слева'],
     ringLabel: (name: string, direction: string) => name + '. Метка ' + direction + '. Повернуть на 90 градусов',
