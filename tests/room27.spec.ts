@@ -1,4 +1,5 @@
 import { texts } from '../app/data/texts'
+import { arrangePlate } from './plate-fixtures'
 import { ASSIST_DELAY_MS } from '../app/game/assistClock'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
@@ -82,7 +83,6 @@ const button = (page: Page, name: string | RegExp) => page.getByRole('button', {
 const status = (page: Page) => page.locator('.location-text [role=status]')
 const choice = (page: Page, id: string) => dialog(page).locator(`.order-option[data-item=${id}]`)
 const burpee = ['standing', 'floor', 'plank', 'press', 'return', 'jump']
-const macros = ['fat', 'protein', 'carbs']
 const bellOrder = [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]
 
 async function selectSequence(page: Page, ids: string[]) {
@@ -181,7 +181,7 @@ test('проходит весь маршрут, восстанавливает �
   await button(page, 'Погнали!').press('Enter')
   await expect(page.locator('.cat-bubble')).toHaveText(texts.street.cat)
   await checkTargets(page, 'street')
-  await expect(page.locator('.scene-art')).toHaveAttribute('src', /street-no-cat/)
+  await expect(page.locator('[data-scene=street] .scene-art')).toHaveAttribute('src', /street-no-cat/)
   await door(page).click()
   await expect(dialog(page)).toHaveCount(0)
   await expect(page.locator('.cat-bubble')).toHaveText(texts.street.lockedDoor)
@@ -194,20 +194,16 @@ test('проходит весь маршрут, восстанавливает �
   if (isMobile) await entry.tap()
   else await entry.click()
   await expect(dialog(page)).toContainText(texts.street.puzzle.instruction)
-  await expect(dialog(page)).not.toContainText(/%|ккал|грамм|вычисл/)
-  const macroTiles = dialog(page).locator('.order-option')
-  expect(await macroTiles.evaluateAll(tiles => tiles.map(tile => (tile as HTMLElement).dataset.item))).not.toEqual(macros)
-  await expect(choice(page, 'fat')).toContainText('Жиры')
-  await expect(choice(page, 'protein')).toContainText('Белки')
-  await expect(choice(page, 'carbs')).toContainText('Углеводы')
+  await expect(dialog(page).getByRole('slider')).toHaveCount(2)
+  await expect(dialog(page).locator('.macro-legend li')).toHaveCount(3)
   await hint(page).click()
   await expect(dialog(page)).toContainText('По местному рецепту белки посередине, а углеводов больше, чем жиров.')
   await screenshot(page, info, 'macros')
-  await selectSequence(page, [...macros].reverse())
+  await arrangePlate(page, false)
+  await check(page).click()
   await expect(dialog(page)).toContainText('Не совсем')
-  await button(page, 'Отменить').click()
-  await button(page, 'Очистить').click()
-  await selectSequence(page, macros)
+  await arrangePlate(page, true)
+  await check(page).click()
   await expectReward(page, 'entry', '◇', '2')
   await expect(dialog(page)).toContainText('Запомни, вдруг пригодится')
   await screenshot(page, info, 'reward-2')
@@ -224,7 +220,7 @@ test('проходит весь маршрут, восстанавливает �
   await expect(receptionCat).toHaveAttribute('data-pose', 'idle')
   await expect(page.locator('.cat-bubble')).toHaveText(texts.reception.cat)
   await checkTargets(page, 'reception')
-  await expect(page.locator('.scene-art')).toHaveAttribute('src', /reception-clean/)
+  await expect(page.locator('[data-scene=reception] .scene-art')).toHaveAttribute('src', /reception-clean/)
   const terminal = button(page, 'Терминал')
   await terminal.click()
   await expect(status(page)).toHaveText('Нет сигнала.')
@@ -273,7 +269,7 @@ test('проходит весь маршрут, восстанавливает �
   await button(page, 'Лифт').click()
 
   await checkTargets(page, 'corridor')
-  await expect(page.locator('.scene-art')).toHaveAttribute('src', /corridor-clean/)
+  await expect(page.locator('[data-scene=corridor] .scene-art')).toHaveAttribute('src', /corridor-clean/)
   await expect(page.locator('.cat-bubble')).toHaveText(texts.corridor.cat)
   await screenshot(page, info, 'corridor')
   const roomDoor = button(page, 'Дверь комнаты 27')
@@ -300,7 +296,7 @@ test('проходит весь маршрут, восстанавливает �
   await roomDoor.click()
 
   await checkTargets(page, 'room', ['cat', 'fridge'])
-  await expect(page.locator('.scene-art')).toHaveAttribute('src', /room-clean/)
+  await expect(page.locator('[data-scene=room] .scene-art')).toHaveAttribute('src', /room-clean/)
   const fridge = button(page, 'Красный холодильник')
   const atlas = button(page, 'Звёздный атлас')
   const note = button(page, 'Записка на столе')
@@ -482,7 +478,8 @@ test('повторяет игру после claimed и использует с�
   await button(page, 'Погнали!').click()
   await expect.poll(() => page.locator('.scene-cat img').evaluate(img => (img as HTMLImageElement).currentSrc)).toMatch(/cat-festive-idle.*\.png/)
   await button(page, 'Входная панель').click()
-  await selectSequence(page, macros)
+  await arrangePlate(page, true)
+  await check(page).click()
   await button(page, 'Ладно').click()
   await door(page).click()
   await button(page, 'Колокольчик на стойке').click()

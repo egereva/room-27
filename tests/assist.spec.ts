@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { texts } from '../app/data/texts'
+import { arrangePlate } from './plate-fixtures'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 const assist = (page: Page) => button(page, texts.ui.assist)
@@ -76,7 +77,7 @@ test('ошибка, закрытие, фон и перезагрузка сох�
   await start(page, 'street')
   await openPuzzle(page, texts.hotspots.panel)
   await page.clock.runFor(16_000)
-  for (const id of ['carbs', 'protein', 'fat']) await page.locator(`.order-option[data-item=${id}]`).click()
+  await arrangePlate(page, false)
   await button(page, texts.ui.check).click()
   await expect(page.getByRole('dialog')).toContainText(texts.feedback.entry)
   await page.clock.runFor(7000)
@@ -109,7 +110,7 @@ test('решение завершает таймер, следующее зад�
   await start(page, 'street')
   await openPuzzle(page, texts.hotspots.panel)
   await page.clock.runFor(39_000)
-  for (const id of ['fat', 'protein', 'carbs']) await page.locator(`.order-option[data-item=${id}]`).click()
+  await arrangePlate(page, true)
   await button(page, texts.ui.check).click()
   const entryTime = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('room27:assist-time:v1') ?? '{}').entry)
   expect(await entryTime()).toBe(39_000)

@@ -706,16 +706,54 @@ p, h1, h2, ol { margin: 0; }
 .order-tile {
   display: block; width: 100%; aspect-ratio: 1; background-repeat: no-repeat;
 }
-.order-entry .order-tile { background-image: var(--order-art); background-size: 300% 100%; }
 .order-terminal .order-tile { background-size: contain; background-position: center; }
-.order-caption { display: flex; flex-direction: column; gap: 3px; padding: 3px 1px 7px; font-size: clamp(.68rem, 3vw, .84rem); line-height: 1.12; }
-.order-caption b { color: var(--amber-bright); font: 600 .76rem var(--mono); }
 .order-number { position: absolute; right: 3px; top: 3px; padding: 2px 5px; background: #24151fee; color: var(--amber-bright); border: 1px solid #ffcb8c99; border-radius: 4px; font: 700 .69rem var(--mono); }
 .order-picked { list-style: none; display: flex; gap: 5px; margin: 8px 0 0; padding: 0; }
 .order-picked li { width: min(17%, 56px); min-width: 0; border: 1px solid #a6efe16b; border-radius: 4px; overflow: hidden; background: #17121d; }
 .order-actions { display: flex; flex-wrap: wrap; gap: 1px 5px; align-items: center; margin-top: 7px; }
 .order-actions .primary-button { margin-left: auto; }
 .order-actions .quiet-button { padding-inline: .35rem; font-size: .78rem; }
+
+.macro-puzzle { margin-top: 8px; }
+.dialog-inner p.macro-instructions { color: var(--muted); font-size: .78rem; }
+.macro-plate {
+  position: relative; isolation: isolate; width: min(100% - 9px, 310px); aspect-ratio: 1; margin: 0 auto;
+  animation: plate-arrive .3s ease-out both;
+}
+.macro-plate > svg { display: block; width: 100%; overflow: visible; filter: drop-shadow(0 9px 13px #10081783); }
+@keyframes plate-arrive { from { opacity: .35; transform: scale(.975); } to { opacity: 1; transform: scale(1); } }
+.macro-rim { fill: url(#plate-rim); stroke: #af79c0; stroke-width: 1.5; }
+.macro-track { fill: none; stroke: #f3b5f398; stroke-width: 1.5; stroke-dasharray: 1 4; }
+.macro-inner-rim { fill: #170f23; stroke: #cf8dda55; stroke-width: 1.2; }
+.macro-protein { --macro-accent: #a4f3e8; }
+.macro-fat { --macro-accent: #ffaed8; }
+.macro-carbs { --macro-accent: #cdc0ff; }
+.macro-slice { stroke: var(--macro-accent); stroke-width: 1.4; stroke-opacity: .72; transition: stroke-width .15s, stroke-opacity .15s; }
+.macro-suggested .macro-slice { stroke-width: 3; stroke-opacity: 1; }
+.macro-anchor { stroke: #ffe2ff; stroke-width: 2; stroke-linecap: round; opacity: .78; }
+.macro-hub { fill: #34204a; stroke: #eed0fb; stroke-width: 1.5; }
+.macro-handle {
+  position: absolute; translate: -50% -50%; display: grid; place-items: center;
+  width: 44px; height: 44px; border: 0; border-radius: 50%; padding: 0;
+  background: transparent; cursor: grab; touch-action: none;
+}
+.macro-handle > span {
+  display: block; width: 22px; aspect-ratio: 1; border-radius: 50%; border: 2px solid #fff0ff;
+  background: radial-gradient(circle, #f8d5fa 19%, #69457f 22%, #362348 72%);
+  box-shadow: 0 0 0 2px #2b193c, 0 0 13px #ffa4e4b0; transition: transform .16s ease, box-shadow .16s ease;
+}
+.macro-handle:hover > span, .macro-handle-held > span { transform: scale(1.12); box-shadow: 0 0 0 2px #2b193c, 0 0 17px #e6aefbd1; }
+.macro-handle-held { cursor: grabbing; }
+.macro-legend {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px;
+  margin: 3px 0 0; padding: 0; list-style: none; font-size: clamp(.68rem, 3vw, .85rem);
+}
+.macro-legend li {
+  display: grid; justify-items: center; gap: 1px; min-width: 0; padding: 4px 2px;
+  border: 1px solid color-mix(in srgb, var(--macro-accent), transparent 62%);
+  border-radius: 6px; background: #1a1424; color: var(--macro-accent);
+}
+.macro-legend strong { font: 700 .93rem var(--mono); color: var(--ink); }
 
 .ring-puzzle { display: grid; grid-template-columns: 1fr 1.1fr; gap: 10px; align-items: center; margin-top: 14px; }
 .lock-dial { position: relative; display: grid; place-items: center; width: min(100%, 170px); margin: auto; aspect-ratio: 1; border: 1px solid #ab794da6; border-radius: 50%; background: radial-gradient(circle, #523829, #211827 74%); box-shadow: inset 0 0 12px #0c0812; }

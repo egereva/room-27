@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Page, TestInfo } from '@playwright/test'
 import { texts } from '../app/data/texts'
+import { arrangePlate } from './plate-fixtures'
 import { ASSIST_DELAY_MS } from '../app/game/assistClock'
 
 const sequence = [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]
@@ -239,7 +240,7 @@ test('выдаёт 2, показывает реакцию кота и сохра
   await page.goto('./')
   await restore(page, 'street')
   await page.getByRole('button', { name: 'Входная панель' }).click()
-  for (const id of ['fat', 'protein', 'carbs']) await page.locator(`.order-option[data-item=${id}]`).click()
+  await arrangePlate(page, true)
   await page.getByRole('button', { name: 'Проверить' }).click()
   await expect(page.locator('.reward-card')).toContainText('◇')
   await expect(page.locator('.reward-digit')).toHaveText('2')

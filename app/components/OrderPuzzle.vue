@@ -1,21 +1,16 @@
 <script setup lang="ts">
 import { texts } from '../data/texts'
-import type { OrderItem, OrderKind } from '../game/puzzles'
-import macros from '../../ROOM27-playtest-upgrade/assets/macro-food-icons.png?url'
+import type { OrderItem } from '../game/puzzles'
 
-const props = defineProps<{ kind: OrderKind; items: readonly OrderItem[]; picked: string[]; suggested?: string }>()
+const props = defineProps<{ items: readonly OrderItem[]; picked: string[]; suggested?: string }>()
 const emit = defineEmits<{ pick: [id: string]; undo: []; clear: []; check: [] }>()
 const byId = computed(() => new Map(props.items.map(item => [item.id, item])))
 
-function tileStyle(item: OrderItem | undefined) {
-  if (!item) return undefined
-  if ('image' in item) return { backgroundImage: `url(${item.image})` }
-  return { backgroundPosition: `${item.tile * 50}% 0%` }
-}
+const tileStyle = (item: OrderItem | undefined) => item && 'image' in item ? { backgroundImage: `url(${item.image})` } : undefined
 </script>
 
 <template>
-  <div class="order-puzzle" :class="`order-${kind}`" :style="kind === 'entry' ? { '--order-art': `url(${macros})` } : undefined">
+  <div class="order-puzzle order-terminal">
     <div class="order-options" :aria-label="texts.ui.orderChoices">
       <button
         v-for="item in items" :key="item.id" type="button" class="order-option"
@@ -23,7 +18,6 @@ function tileStyle(item: OrderItem | undefined) {
         :aria-label="item.label" :aria-description="item.id === 'plank' ? texts.cards.plankMotion : undefined" :data-item="item.id" @click="emit('pick', item.id)"
       >
         <span class="order-tile" aria-hidden="true" :style="tileStyle(item)" />
-        <span v-if="kind === 'entry'" class="order-caption" aria-hidden="true">{{ item.label }}</span>
         <span v-if="picked.includes(item.id)" class="order-number" aria-hidden="true">{{ picked.indexOf(item.id) + 1 }}</span>
       </button>
     </div>

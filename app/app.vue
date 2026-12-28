@@ -9,6 +9,7 @@ import ParchmentNote from './components/ParchmentNote.vue'
 import RingLock from './components/RingLock.vue'
 import GameDialog from './components/GameDialog.vue'
 import OrderPuzzle from './components/OrderPuzzle.vue'
+import MacroPlate from './components/MacroPlate.vue'
 import StarPuzzle from './components/StarPuzzle.vue'
 import AssistButton from './components/AssistButton.vue'
 import Typewriter from './components/Typewriter.vue'
@@ -19,6 +20,8 @@ import { fragmentSteps, newProgress, readProgress, saveProgress, steps } from '.
 import type { ReadableCopy, Step } from './game/progress'
 import { bellPhrase, orders, shuffledOrder, stars, treats } from './game/puzzles'
 import type { OrderKind, TreatId } from './game/puzzles'
+import { orderByShare, sharesForOrder } from './game/plate'
+import type { PlateShares } from './game/plate'
 import { containerCode, fragments, scenes } from './game/scenes'
 import type { FragmentId, SceneId, Target } from './game/scenes'
 import { playEffect, playMechanismClick, playSound, resumeSound, revealBeatSeconds, setAmbienceQuiet, soundNeedsResume, stopEffects, stopSound, suspendSound, unlockSound, warmEffects } from './game/sound'
@@ -52,11 +55,8 @@ const feedback = ref('')
 const hint = ref('')
 const hintLevel = ref(0)
 const input = ref('')
-const orderItems = computed(() => {
-  const kind = panel.value
-  if (kind !== 'entry' && kind !== 'terminal') return []
-  return progress.value.layout.flatMap(id => orders[kind].filter(item => item.id === id))
-})
+const entryShares = ref(sharesForOrder([]))
+const orderItems = computed(() => progress.value.layout.flatMap(id => orders.terminal.filter(item => item.id === id)))
 const suggested = ref<string>()
 const starAssist = ref(false)
 const demoFill = ref(0)
@@ -192,6 +192,7 @@ function refreshClaim(event: StorageEvent) {
 
 onMounted(async () => {
   progress.value = readProgress()
+  if (progress.value.step === 'street') entryShares.value = sharesForOrder(progress.value.order)
   audioStatus.value = intro.value ? 'idle' : 'retry'
   telegramBrowser.value = /Telegram/i.test(navigator.userAgent)
   developer.value = demoMode && new URLSearchParams(location.search).get('dev') === '1'
@@ -331,7 +332,7 @@ function mechanismClick() {
 
 function open(next: Panel, target?: EventTarget | null) {
   if (!panel.value) origin = target instanceof HTMLElement ? target : null
-  if ((next === 'terminal' || next === 'entry') && !progress.value.layout.length) progress.value.layout = shuffledOrder(next)
+  if (next === 'terminal' && !progress.value.layout.length) progress.value.layout = shuffledOrder(next)
   suggested.value = undefined
   safeReference.value = undefined
   starAssist.value = false
@@ -531,10 +532,19 @@ function clearOrder(all = false) {
   suggested.value = undefined
 }
 
+function updatePlate(shares: PlateShares) {
+  if (progress.value.step !== 'street') return
+  entryShares.value = shares
+  progress.value.order = orderByShare(shares)
+  feedback.value = ''
+  suggested.value = undefined
+}
+
 function checkOrder() {
   const kind = panel.value
   if (kind !== 'terminal' && kind !== 'entry') return
-  if (orders[kind].every((item, index) => item.id === progress.value.order[index])) grantFragment(kind)
+  const order = kind === 'entry' ? orderByShare(entryShares.value) : progress.value.order
+  if (orders[kind].every((item, index) => item.id === order[index])) grantFragment(kind)
   else feedback.value = kind === 'entry' ? texts.feedback.entry : texts.feedback.terminal
 }
 
@@ -679,7 +689,22 @@ function help() {
   if (working.value || !assistReady(activeAssistPuzzle.value)) return
   const kind = panel.value
   switch (kind) {
-    case 'entry':
+    case 'entry': {
+      const answer = orders.entry
+      const order = orderByShare(entryShares.value)
+      const mismatch = order.findIndex((id, index) => id !== answer[index]?.id)
+      const prefix = mismatch < 0 ? order : order.slice(0, mismatch)
+      const next = answer[prefix.length]
+      if (!next) return checkOrder()
+      if (suggested.value === next.id) {
+        updatePlate(sharesForOrder([...prefix, next.id]))
+        hint.value = texts.feedback.added(progress.value.order.length, answer.length)
+      } else {
+        suggested.value = next.id
+        hint.value = texts.street.puzzle.target(next.label)
+      }
+      return
+    }
     case 'terminal': {
       const answer = orders[kind]
       const mismatch = progress.value.order.findIndex((id, index) => id !== answer[index]?.id)
@@ -779,6 +804,7 @@ async function restart(resetClaim = false) {
   clearSceneTimers()
   if (resetClaim) resetActivation()
   progress.value = { ...newProgress(), readCopy: resetClaim ? [] : progress.value.readCopy }
+  entryShares.value = sharesForOrder([])
   resetAssist()
   revealAnimation.value = false
   feedPhase.value = undefined
@@ -823,7 +849,7 @@ async function restart(resetClaim = false) {
           <span v-if="sceneId === 'reception' && (progress.step === 'reception-awake' || progress.step === 'key')" class="monitor-awake" aria-hidden="true" />
           <span v-if="(progress.step === 'reception-awake' || progress.step === 'key')" class="terminal-signal" aria-hidden="true" />
           <span v-if="progress.step === 'note' && !reward" class="atlas-reward" aria-hidden="true">✦</span>
-          <div v-if="catReply && sceneId !== 'bells'" :key="catReplyKey" class="cat-bubble" aria-hidden="true">{{ catReply }}</div>
+          <Typewriter v-if="catReply && sceneId !== 'bells'" :key="catReplyKey" class="cat-bubble" :blocks="[catReply]" passive aria-hidden="true" />
           <div v-if="intro" class="invitation">
             <div class="invitation-heading">
               <p class="eyebrow">{{ texts.intro.date }}</p>
@@ -888,10 +914,13 @@ async function restart(resetClaim = false) {
       <p class="eyebrow dialog-kicker">{{ panel === 'settings' ? texts.ui.brand : scene.name }}</p>
       <h2 id="dialog-title" tabindex="-1" autofocus>{{ currentRewardCopy && panel === 'reward' ? currentRewardCopy.title : panelTitles[panel] }}</h2>
 
-      <template v-if="panel === 'entry' || panel === 'terminal'">
-        <p v-if="panel === 'entry'">{{ texts.street.puzzle.instruction }}</p>
-        <p v-else>{{ texts.reception.puzzle.instruction }}</p>
-        <OrderPuzzle :kind="panel" :items="orderItems" :picked="progress.order" :suggested="suggested" @pick="pickOrder" @undo="clearOrder()" @clear="clearOrder(true)" @check="checkOrder" />
+      <template v-if="panel === 'entry'">
+        <p>{{ texts.street.puzzle.instruction }}</p>
+        <MacroPlate :shares="entryShares" :suggested="suggested" @change="updatePlate" @check="checkOrder" />
+      </template>
+      <template v-else-if="panel === 'terminal'">
+        <p>{{ texts.reception.puzzle.instruction }}</p>
+        <OrderPuzzle :items="orderItems" :picked="progress.order" :suggested="suggested" @pick="pickOrder" @undo="clearOrder()" @clear="clearOrder(true)" @check="checkOrder" />
       </template>
       <template v-else-if="panel === 'lock'">
         <RingLock :rings="progress.rings" @rotate="rotateRing" />
