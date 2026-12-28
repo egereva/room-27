@@ -14,7 +14,7 @@ type Track = 'ambience' | 'reveal'
 
 export const revealBeatSeconds = 0.65
 const loopCrossfadeSeconds = 0.18
-const volume: Record<Track, number> = { ambience: 0.12, reveal: 0.55 }
+const volume: Record<Track, number> = { ambience: 0.07, reveal: 0.55 }
 const quietAmbienceVolume = 0.01
 const ambienceFadeSeconds = 0.55
 

@@ -60,13 +60,15 @@ export function readProgress(): Progress {
     const choices = step === 'street' ? orders.entry : step === 'reception-awake' ? orders.terminal : []
     const validatedOrder = (value: unknown) => Array.isArray(value)
       ? [...new Set(value.filter(id => choices.some(item => item.id === id)))] : []
-    const layout = validatedOrder(data.layout)
+    const savedLayout = Array.isArray(data.layout) ? data.layout : []
+    const oldBurpee = step === 'reception-awake' && !savedLayout.includes('standing')
+      && (savedLayout.includes('rise') || savedLayout.length === 5)
+    const layout = validatedOrder(oldBurpee ? savedLayout.map(id => id === 'rise' ? 'standing' : id) : savedLayout)
     const order = validatedOrder(data.order)
-    // The old layout had no rising phase. Keep selections made before that part of the exercise.
-    if (step === 'reception-awake' && layout.length === 5 && !layout.includes('rise')) {
-      const affected = order.findIndex(id => id === 'return' || id === 'jump')
-      if (affected >= 0) order.splice(affected)
-    }
+    // Keep an old attempt's picks usable when the new starting pose comes before its first pick.
+    if (oldBurpee && order[0] === 'floor' && !order.includes('standing')) order.unshift('standing')
+    const needsShuffle = layout.length !== choices.length
+      || (oldBurpee && choices.every((item, index) => item.id === layout[index]))
     const currentLayout = version === 4 || version === 3
     const validRings = currentLayout && step === 'corridor' && Array.isArray(data.rings) && data.rings.length === 3
       && data.rings.every(value => Number.isInteger(value) && value >= 0 && value <= 3) && data.rings.some(value => value !== 0)
@@ -74,7 +76,7 @@ export function readProgress(): Progress {
       ...defaults, step,
       reward: version === 4 && data.reward && fragmentSteps[data.reward] === step ? data.reward : null,
       order: currentLayout ? order : [],
-      layout: currentLayout && layout.length === choices.length ? layout : [],
+      layout: currentLayout && !needsShuffle ? layout : [],
       rings: validRings ? [...data.rings!] : defaults.rings,
       tried: step === 'room' && Array.isArray(data.tried) ? [...new Set(data.tried.filter(isTreat))] : [],
       starCount: step === 'atlas' ? boundedCount(data.starCount, stars.length) : 0,

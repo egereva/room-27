@@ -213,7 +213,7 @@ test('обычный, медленный и ручной удары имеют �
     .filter(event => event.event === 'click' || (event.event === 'start' && event.track !== 'ambience'))).toEqual([])
 })
 
-test('одна фоновая петля плавно меняет громкость с 12% до 1% на колокольчиках и обратно', async ({ page }) => {
+test('одна фоновая петля плавно меняет громкость с 7% до 1% на колокольчиках и обратно', async ({ page }) => {
   await observeAudio(page)
   await page.goto('./')
   await page.evaluate(() => {
@@ -222,7 +222,7 @@ test('одна фоновая петля плавно меняет громко�
   await page.reload()
   await page.getByRole('heading', { name: texts.room.personalLock.title }).click()
   const levels = async () => (await readAudio(page)).filter(event => event.event === 'music-ramp')
-  await expect.poll(async () => (await levels()).map(event => event.level)).toEqual([.12])
+  await expect.poll(async () => (await levels()).map(event => event.level)).toEqual([.07])
   await page.getByRole('button', { name: texts.room.personalLock.nextButton }).click()
   await expect.poll(async () => (await levels()).at(-1)?.level).toBe(.01)
   await page.getByRole('button', { name: texts.ui.show }).click()
@@ -233,7 +233,7 @@ test('одна фоновая петля плавно меняет громко�
   }
   await expect(page.getByRole('button', { name: texts.finale.openGiftLabel })).toBeEnabled()
   expect((await levels()).some(event => event.level === 0)).toBe(true)
-  await expect.poll(async () => (await levels()).at(-1)?.level, { timeout: 20000 }).toBe(.12)
+  await expect.poll(async () => (await levels()).at(-1)?.level, { timeout: 20000 }).toBe(.07)
   const ramps = await levels()
   expect(ramps.find(event => event.level === .01)?.duration).toBeGreaterThan(.4)
   expect(ramps.at(-1)?.duration).toBeGreaterThan(.4)

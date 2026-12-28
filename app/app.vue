@@ -10,11 +10,14 @@ import RingLock from './components/RingLock.vue'
 import GameDialog from './components/GameDialog.vue'
 import OrderPuzzle from './components/OrderPuzzle.vue'
 import StarPuzzle from './components/StarPuzzle.vue'
+import AssistButton from './components/AssistButton.vue'
 import Typewriter from './components/Typewriter.vue'
+import { useAssistClock } from './game/assistClock'
+import type { AssistPuzzle } from './game/assistClock'
 import { demoClaimKey, demoCode, giftService, resetDemoClaim } from './game/gift'
 import { fragmentSteps, newProgress, readProgress, saveProgress, steps } from './game/progress'
 import type { ReadableCopy, Step } from './game/progress'
-import { orders, shuffledOrder, stars, treats } from './game/puzzles'
+import { bellPhrase, orders, shuffledOrder, stars, treats } from './game/puzzles'
 import type { OrderKind, TreatId } from './game/puzzles'
 import { containerCode, fragments, scenes } from './game/scenes'
 import type { FragmentId, SceneId, Target } from './game/scenes'
@@ -97,6 +100,18 @@ const sceneOrder: Record<Step, SceneId> = {
 const sceneId = computed(() => sceneOrder[progress.value.step])
 const scene = computed(() => scenes[sceneId.value])
 const intro = computed(() => progress.value.step === 'intro')
+const assistSteps = { entry: 'street', terminal: 'reception-awake', lock: 'corridor', atlas: 'atlas', personal: 'personal' } as const
+const activeAssistPuzzle = computed<AssistPuzzle | null>(() => {
+  if (!ready.value) return null
+  const kind = panel.value
+  const step = progress.value.step
+  if (kind === 'entry' || kind === 'terminal' || kind === 'lock' || kind === 'atlas' || kind === 'personal') {
+    return step === assistSteps[kind] && (kind !== 'personal' || demoMode) ? kind : null
+  }
+  return !kind && step === 'bells' && progress.value.bellCount < bellPhrase.length ? 'bells' : null
+})
+const { isReady: assistReady, reset: resetAssist } = useAssistClock(() => activeAssistPuzzle.value)
+
 function markRead(copy: ReadableCopy) {
   if (!progress.value.readCopy.includes(copy)) progress.value.readCopy.push(copy)
 }
@@ -258,6 +273,7 @@ function updateAudioVisibility() {
 
 function startGame() {
   enableAudio()
+  resetAssist()
   go('street')
 }
 
@@ -657,6 +673,7 @@ function showHint() {
 }
 
 function help() {
+  if (working.value || !assistReady(activeAssistPuzzle.value)) return
   const kind = panel.value
   switch (kind) {
     case 'entry':
@@ -755,6 +772,7 @@ async function restart(resetClaim = false) {
   clearSceneTimers()
   if (resetClaim) resetActivation()
   progress.value = { ...newProgress(), readCopy: resetClaim ? [] : progress.value.readCopy }
+  resetAssist()
   revealAnimation.value = false
   feedPhase.value = undefined
   openingGift.value = false
@@ -815,6 +833,7 @@ async function restart(resetClaim = false) {
           </div>
           <BellChallenge
             v-else-if="sceneId === 'bells'" :count="progress.bellCount" :heard="progress.heardPhrase"
+            :assist-ready="assistReady('bells')"
             @attempt="saveBellAttempt" @complete="showReveal"
           />
           <template v-else-if="sceneId !== 'reveal'">
@@ -962,7 +981,7 @@ async function restart(resetClaim = false) {
         <p v-if="hint" class="inline-message hint-message" role="status">{{ hint }}</p>
         <div class="puzzle-help">
           <button class="quiet-button" type="button" @click="showHint">{{ texts.ui.hint }}</button>
-          <button v-if="panel !== 'personal' || demoMode" class="quiet-button" type="button" :disabled="working" @click="help">{{ texts.ui.assist }}<span aria-hidden="true">↗</span></button>
+          <AssistButton v-if="panel !== 'personal' || demoMode" arrow :visible="assistReady(activeAssistPuzzle)" :disabled="working" @activate="help" />
         </div>
       </template>
     </GameDialog>

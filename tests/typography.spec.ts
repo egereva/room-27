@@ -24,7 +24,9 @@ test('печатает кириллицу и цельные эмодзи, сох
     let body = original
     for (const text of [texts.intro.story, texts.street.cat]) {
       for (const quote of ['"', "'", '`']) {
-        body = body.replaceAll(quote + text + quote, JSON.stringify(copy))
+        for (const encoded of [text, text.replaceAll('\n', '\\n')]) {
+          body = body.replaceAll(quote + encoded + quote, JSON.stringify(copy))
+        }
       }
     }
     if (original === body) return route.fulfill({ response })

@@ -1,4 +1,5 @@
 import { texts } from '../app/data/texts'
+import { ASSIST_DELAY_MS } from '../app/game/assistClock'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page, TestInfo } from '@playwright/test'
@@ -6,7 +7,11 @@ import type { Locator, Page, TestInfo } from '@playwright/test'
 const door = (page: Page) => page.getByRole('button', { name: 'Входная дверь' })
 const cat = (page: Page) => page.getByRole('button', { name: 'Рыжий кот' })
 const dialog = (page: Page) => page.getByRole('dialog')
-const help = (page: Page) => page.getByRole('button', { name: 'Автопомощь' })
+async function useHelp(page: Page) {
+  const action = page.getByRole('button', { name: texts.ui.assist })
+  if (!await action.isVisible()) await page.clock.fastForward(ASSIST_DELAY_MS)
+  await action.click()
+}
 const hint = (page: Page) => page.getByRole('button', { name: 'Подсказка' })
 const close = (page: Page) => page.getByRole('button', { name: 'Закрыть окно' })
 const check = (page: Page) => page.getByRole('button', { name: 'Проверить', exact: true })
@@ -76,7 +81,7 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
 const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: typeof name === 'string' })
 const status = (page: Page) => page.locator('.location-text [role=status]')
 const choice = (page: Page, id: string) => dialog(page).locator(`.order-option[data-item=${id}]`)
-const burpee = ['floor', 'plank', 'press', 'rise', 'return', 'jump']
+const burpee = ['standing', 'floor', 'plank', 'press', 'return', 'jump']
 const macros = ['fat', 'protein', 'carbs']
 const bellOrder = [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]
 
@@ -86,7 +91,7 @@ async function selectSequence(page: Page, ids: string[]) {
 }
 
 async function finishBells(page: Page, prefix = 0) {
-  await help(page).click()
+  await useHelp(page)
   for (const id of bellOrder.slice(prefix)) {
     await expect(page.locator('.bell-hint')).toHaveAttribute('aria-label', new RegExp(`^Колокольчик ${id}\\.`))
     await position(page, id).click()
@@ -158,6 +163,7 @@ async function pasteCode(page: Page, code: string) {
 
 test('проходит весь маршрут, восстанавливает задачи и выдаёт демофайл', async ({ page, isMobile }, info) => {
   test.setTimeout(95000)
+  await page.clock.install()
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => {
@@ -246,13 +252,13 @@ test('проходит весь маршрут, восстанавливает �
   await screenshot(page, info, 'burpee')
   await selectSequence(page, [...burpee].reverse())
   await expect(dialog(page)).toContainText('Дед Мороз немного запутался')
-  await help(page).click()
-  await expect(choice(page, 'floor')).toHaveClass(/order-suggested/)
-  await choice(page, 'floor').click()
+  await useHelp(page)
+  await expect(choice(page, 'standing')).toHaveClass(/order-suggested/)
+  await choice(page, 'standing').click()
   await page.reload()
   await terminal.click()
   expect(await poses.evaluateAll(tiles => tiles.map(tile => (tile as HTMLElement).dataset.item))).toEqual(shuffled)
-  await expect(dialog(page).getByRole('listitem')).toHaveAttribute('data-item', 'floor')
+  await expect(dialog(page).getByRole('listitem')).toHaveAttribute('data-item', 'standing')
   await selectSequence(page, burpee.slice(1))
   await expectReward(page, 'terminal', '▣', '7')
   await button(page, 'Знаю').click()
@@ -459,6 +465,7 @@ test('проходит весь маршрут, восстанавливает �
 
 test('повторяет игру после claimed и использует статичные позы в reduced motion', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.clock.install()
   await page.goto('./?dev=1')
   await page.evaluate(() => {
     localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'reveal' }))
@@ -483,7 +490,7 @@ test('повторяет игру после claimed и использует с�
   await button(page, 'Знаю').click()
   await button(page, 'Лифт').click()
   await button(page, 'Круглый замок').click()
-  for (let ring = 0; ring < 3; ring++) await help(page).click()
+  for (let ring = 0; ring < 3; ring++) await useHelp(page)
   await button(page, 'Дай бог памяти').click()
   await button(page, 'Дверь комнаты 27').click()
   await button(page, 'Красный холодильник').click()
@@ -492,7 +499,7 @@ test('повторяет игру после claimed и использует с�
   await expect.poll(() => page.locator('.scene-cat img').evaluate(img => (img as HTMLImageElement).currentSrc)).toMatch(/cat-fed.*\.png/)
   await button(page, 'Звёздный атлас').click()
   for (let number = 1; number <= 5; number++) await button(page, `Звезда ${number}`).click()
-  await help(page).click()
+  await useHelp(page)
   await button(page, 'Ох уж эти олени').click()
   await button(page, 'Записка на столе').click()
   await button(page, 'Помогла так помогла').click()

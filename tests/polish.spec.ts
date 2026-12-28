@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Page, TestInfo } from '@playwright/test'
 import { texts } from '../app/data/texts'
+import { ASSIST_DELAY_MS } from '../app/game/assistClock'
 
 const sequence = [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]
 const progressKey = 'room27:progress:v1'
@@ -69,6 +70,7 @@ test('сбрасывает неверный ручной повтор, изол�
   await screenshot(page, info, 'bells-repeat')
   await page.clock.runFor(1850)
   await expect(phase(page)).toHaveAttribute('data-phase', 'answer')
+  await page.clock.fastForward(ASSIST_DELAY_MS)
   await page.getByRole('button', { name: 'Автопомощь' }).click()
   await expect(page.locator('.bell-hint')).toHaveAttribute('aria-label', /^Колокольчик 3\./)
   await expect(progress(page)).toHaveCount(0)
@@ -152,18 +154,54 @@ test('реплика на улице помещается под котом и �
   }
 })
 
-test('восстанавливает старую попытку бёрпи и подсказывает новый кадр', async ({ page, isMobile }, info) => {
+test('загружает шесть кадров бёрпи, сохраняет старые попытки и выдаёт 7', async ({ page, isMobile }, info) => {
+  await page.clock.install()
   await page.goto('./')
-  await page.evaluate(key => {
-    localStorage.setItem(key, JSON.stringify({
-      version: 4, step: 'reception-awake', layout: ['return', 'plank', 'floor', 'jump', 'press'],
-      order: ['floor', 'plank', 'press', 'return', 'jump'],
-    }))
-  }, progressKey)
-  await page.reload()
-  await page.getByRole('button', { name: texts.hotspots.terminal, exact: true }).click()
+  const restoreAttempt = async (layout: string[], order: string[]) => {
+    await page.evaluate(({ key, layout, order }) => {
+      localStorage.setItem(key, JSON.stringify({ version: 4, step: 'reception-awake', layout, order }))
+    }, { key: progressKey, layout, order })
+    await page.reload()
+    await page.getByRole('button', { name: texts.hotspots.terminal, exact: true }).click()
+  }
+  const picks = page.locator('.order-picked li')
+  const readIds = (selector: string) => page.locator(selector).evaluateAll(elements => elements.map(element => element.getAttribute('data-item')))
+  await restoreAttempt(['return', 'plank', 'floor', 'jump', 'press'], ['floor', 'plank'])
+  await expect(picks).toHaveCount(3)
+  expect(await readIds('.order-picked li')).toEqual(['standing', 'floor', 'plank'])
+
+  const previousLayout = ['return', 'plank', 'rise', 'floor', 'jump', 'press']
+  await restoreAttempt(previousLayout, ['floor', 'plank', 'press', 'rise'])
   const cards = page.locator('.order-option')
   await expect(cards).toHaveCount(6)
+  expect(await readIds('.order-option')).toEqual(previousLayout.map(id => id === 'rise' ? 'standing' : id))
+  const images = await cards.evaluateAll(elements => Promise.all(elements.map(async element => {
+    const tile = element.querySelector('.order-tile')!
+    const url = getComputedStyle(tile).backgroundImage.match(/^url\(["']?(.*?)["']?\)$/)?.[1]
+    if (!url) throw new Error('Missing burpee frame')
+    const image = new Image()
+    image.src = url
+    await image.decode()
+    return {
+      id: element.getAttribute('data-item'),
+      file: new URL(image.src).pathname.split('/').pop(),
+      size: [image.naturalWidth, image.naturalHeight],
+    }
+  })))
+  const frames = [
+    { id: 'standing', file: '01-standing-start', size: [508, 508] },
+    { id: 'floor', file: '02-crouch-hands-down', size: [505, 505] },
+    { id: 'plank', file: '03-high-plank', size: [508, 508] },
+    { id: 'press', file: '04-push-up-lowered', size: [509, 509] },
+    { id: 'return', file: '05-feet-forward-crouch', size: [505, 505] },
+    { id: 'jump', file: '06-jump-up', size: [509, 509] },
+  ]
+  for (const { id, file, size } of frames) {
+    const image = images.find(image => image.id === id)
+    expect(image?.file).toMatch(new RegExp(`^${file}\\.`))
+    expect(image?.size).toEqual(size)
+  }
+  await expect(cards.locator('[data-motion]')).toHaveCount(0)
   const widths = isMobile ? [320, 375, 430, 390] : [1440]
   for (const width of widths) {
     await page.setViewportSize({ width, height: isMobile ? 700 : 900 })
@@ -176,20 +214,17 @@ test('восстанавливает старую попытку бёрпи и �
     expect(boxes.every(box => box.x >= 0 && box.right <= width)).toBe(true)
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
   }
-  await expect(page.locator('.order-picked li')).toHaveCount(3)
+  expect(await readIds('.order-picked li')).toEqual(['standing', 'floor', 'plank', 'press'])
   await expect(page.getByRole('button', { name: texts.ui.check, exact: true })).toBeDisabled()
-  await expect(page.locator('[data-item=plank] .order-tile').first()).toHaveAttribute('data-motion', '←')
-  const rise = page.locator('.order-option[data-item=rise]')
-  await expect(rise.locator('.order-tile')).toHaveCSS('background-image', /santa-burpee-rise/)
-  await expect(rise.locator('.order-tile')).toHaveAttribute('data-motion', '↑')
   await page.getByRole('button', { name: texts.ui.hint, exact: true }).click()
   await expect(page.getByRole('dialog')).toContainText(texts.feedback.terminalMotionHint)
+  await page.clock.fastForward(ASSIST_DELAY_MS)
+  const returnFrame = page.locator('.order-option[data-item=return]')
   await page.getByRole('button', { name: texts.ui.assist, exact: true }).click()
-  await expect(rise).toHaveClass(/order-suggested/)
+  await expect(returnFrame).toHaveClass(/order-suggested/)
   await page.getByRole('button', { name: texts.ui.assist, exact: true }).click()
-  await expect(page.locator('.order-picked li').last()).toHaveAttribute('data-item', 'rise')
+  await expect(picks.last()).toHaveAttribute('data-item', 'return')
   await screenshot(page, info, 'burpee-six-frames')
-  await page.locator('.order-option[data-item=return]').click()
   await page.locator('.order-option[data-item=jump]').click()
   await page.getByRole('button', { name: texts.ui.check, exact: true }).click()
   await expect(page.locator('.reward-digit')).toHaveText('7')

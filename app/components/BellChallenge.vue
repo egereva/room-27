@@ -4,8 +4,9 @@ import sprites from '../../ROOM27-polish/assets/bells-sprites.png?url'
 import { bells, bellPhrase } from '../game/puzzles'
 import type { BellId } from '../game/puzzles'
 import { playBellTone, stopBells } from '../game/sound'
+import AssistButton from './AssistButton.vue'
 
-const props = defineProps<{ count: number; heard: boolean }>()
+const props = defineProps<{ count: number; heard: boolean; assistReady: boolean }>()
 const emit = defineEmits<{ attempt: [value: { count: number; heard: boolean }]; complete: [] }>()
 type Phase = 'idle' | 'showing' | 'answer' | 'winning'
 const phase = ref<Phase>(props.heard ? 'answer' : 'idle')
@@ -121,7 +122,7 @@ onBeforeUnmount(() => {
     <div class="bell-actions">
       <button class="primary-button" type="button" :disabled="phase === 'showing' || phase === 'winning'" @click="showPhrase">{{ phase === 'answer' ? texts.ui.repeat : texts.ui.show }}</button>
       <button class="quiet-button" type="button" :aria-pressed="slow" :disabled="phase === 'showing' || phase === 'winning'" @click="slow = !slow">{{ texts.ui.slow }}</button>
-      <button class="quiet-button" type="button" :aria-pressed="assist" :disabled="phase !== 'answer'" @click="assist = !assist">{{ texts.ui.assist }}</button>
+      <AssistButton :visible="assistReady" :pressed="assist" :disabled="phase !== 'answer'" @activate="assist = !assist" />
     </div>
     <span v-if="assist && phase === 'answer' && next" class="sr-only" role="status">{{ texts.ui.nextBell(next.id) }}</span>
   </section>

@@ -1,10 +1,15 @@
 import { texts } from '../data/texts'
+import standingFrame from '../assets/burpee/01-standing-start.png?url'
+import crouchFrame from '../assets/burpee/02-crouch-hands-down.png?url'
+import plankFrame from '../assets/burpee/03-high-plank.png?url'
+import pressFrame from '../assets/burpee/04-push-up-lowered.png?url'
+import returnFrame from '../assets/burpee/05-feet-forward-crouch.png?url'
+import jumpFrame from '../assets/burpee/06-jump-up.png?url'
 
-export interface OrderItem {
+export type OrderItem = {
   id: string
   label: string
-  tile: number
-}
+} & ({ tile: number } | { image: string })
 
 export const orders: Record<'entry' | 'terminal', readonly OrderItem[]> = {
   entry: [
@@ -13,12 +18,12 @@ export const orders: Record<'entry' | 'terminal', readonly OrderItem[]> = {
     { id: 'carbs', label: texts.cards.carbs, tile: 2 },
   ],
   terminal: [
-    { id: 'floor', label: texts.cards.floor, tile: 0 },
-    { id: 'plank', label: texts.cards.plank, tile: 1 },
-    { id: 'press', label: texts.cards.press, tile: 2 },
-    { id: 'rise', label: texts.cards.rise, tile: 5 },
-    { id: 'return', label: texts.cards.return, tile: 3 },
-    { id: 'jump', label: texts.cards.jump, tile: 4 },
+    { id: 'standing', label: texts.cards.standing, image: standingFrame },
+    { id: 'floor', label: texts.cards.floor, image: crouchFrame },
+    { id: 'plank', label: texts.cards.plank, image: plankFrame },
+    { id: 'press', label: texts.cards.press, image: pressFrame },
+    { id: 'return', label: texts.cards.return, image: returnFrame },
+    { id: 'jump', label: texts.cards.jump, image: jumpFrame },
   ],
 }
 
