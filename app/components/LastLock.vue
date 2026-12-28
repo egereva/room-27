@@ -3,8 +3,8 @@ import { texts } from '../data/texts'
 import frame from '../../ROOM27-polish/assets/last-lock-frame.png?url'
 import { demoCode } from '../game/gift'
 
-const props = defineProps<{ claimed: boolean; unlocked: boolean; demoMode: boolean; demoFill: number; checking: boolean }>()
-const emit = defineEmits<{ verify: [value: string]; activate: []; continue: []; click: [] }>()
+const props = defineProps<{ unlocked: boolean; demoMode: boolean; demoFill: number; checking: boolean }>()
+const emit = defineEmits<{ verify: [value: string]; continue: []; click: [] }>()
 const digits = ref(Array<number>(8).fill(0))
 const direction = ref('up')
 const lock = ref<HTMLElement>()
@@ -102,7 +102,6 @@ function scroll(event: WheelEvent, index: number) {
 
 function submit() {
   if (props.unlocked) emit('continue')
-  else if (props.claimed) emit('activate')
   else emit('verify', digits.value.join(''))
 }
 </script>
@@ -111,7 +110,7 @@ function submit() {
   <div class="last-lock" :class="{ 'last-lock-open': unlocked }">
     <p>{{ texts.room.personalLock.instruction }}</p>
     <form class="last-lock-form" @submit.prevent="submit">
-      <div v-if="!claimed && !unlocked" ref="lock" class="lock-frame" :style="{ '--lock-art': `url(${frame})` }" role="group" :aria-label="texts.ui.wheels" @paste="paste">
+      <div v-if="!unlocked" ref="lock" class="lock-frame" :style="{ '--lock-art': `url(${frame})` }" role="group" :aria-label="texts.ui.wheels" @paste="paste">
         <button
           v-for="(digit, index) in digits" :key="index" type="button" class="digit-wheel"
           role="spinbutton" :aria-label="texts.ui.wheel(index + 1)" aria-valuemin="0" aria-valuemax="9" :aria-valuenow="digit"
@@ -121,9 +120,9 @@ function submit() {
           <span class="wheel-window" aria-hidden="true"><Transition :name="`digit-${direction}`"><b :key="digit">{{ digit }}</b></Transition></span>
         </button>
       </div>
-      <div v-else class="lock-frame lock-status" :style="{ '--lock-art': `url(${frame})` }"><span>{{ unlocked ? texts.room.personalLock.success : texts.ui.cardActive }}</span></div>
+      <div v-else class="lock-frame lock-status" :style="{ '--lock-art': `url(${frame})` }"><span>{{ texts.room.personalLock.success }}</span></div>
       <button type="submit" class="primary-button wide-button" :disabled="checking">{{ unlocked ? texts.room.personalLock.nextButton : texts.room.personalLock.openButton }} <span aria-hidden="true">→</span></button>
     </form>
-    <p v-if="demoMode && !claimed && !unlocked" class="demo-note"><strong>{{ texts.ui.demo }}</strong> {{ texts.ui.demoHint }}</p>
+    <p v-if="demoMode && !unlocked" class="demo-note"><strong>{{ texts.ui.demo }}</strong> {{ texts.ui.demoHint }}</p>
   </div>
 </template>

@@ -18,7 +18,7 @@ import { orders, shuffledOrder, stars, treats } from './game/puzzles'
 import type { OrderKind, TreatId } from './game/puzzles'
 import { containerCode, fragments, scenes } from './game/scenes'
 import type { FragmentId, SceneId, Target } from './game/scenes'
-import { playEffect, playMechanismClick, playSound, resumeSound, revealBeatSeconds, soundNeedsResume, stopEffects, stopSound, suspendSound, unlockSound, warmEffects } from './game/sound'
+import { playEffect, playMechanismClick, playSound, resumeSound, revealBeatSeconds, setAmbienceQuiet, soundNeedsResume, stopEffects, stopSound, suspendSound, unlockSound, warmEffects } from './game/sound'
 import type { Effect } from './game/sound'
 import openSafeArt from '../ROOM27-playtest-upgrade/assets/open-safe.png?url'
 import trayArt from '../ROOM27-final-upgrade/assets/treat-tray.png?url'
@@ -167,6 +167,7 @@ watch(progress, value => {
   if (ready.value) saveProgress(value)
 }, { deep: true, flush: 'sync' })
 watch(() => progress.value.step, armFridgeLight)
+watch(sceneId, scene => setAmbienceQuiet(scene === 'bells'), { flush: 'sync' })
 
 function refreshClaim(event: StorageEvent) {
   if (event.key === demoClaimKey || event.key === null) void giftService.isClaimed().then(value => { claimed.value = value })
@@ -241,7 +242,7 @@ function finishAudioActivation(running: Promise<boolean>, attempt: number) {
       return
     }
     if (audioStatus.value !== 'retry') audioStatus.value = 'ready'
-    if (sceneId.value !== 'bells' && sceneId.value !== 'reveal') playSound('ambience')
+    playSound('ambience')
   })
 }
 
@@ -388,10 +389,7 @@ function go(step: Step) {
   cueTarget.value = null
   revealAnimation.value = step === 'reveal'
   if (changedScene) catReply.value = ''
-  if (step === 'bells') {
-    stopSound()
-    stopEffects()
-  }
+  if (step === 'bells') stopEffects()
   setStep(step)
   void close(false)
   clearTimeout(moveTimer)
@@ -580,7 +578,6 @@ function undoStar() {
 
 function showReveal() {
   if (progress.value.step !== 'bells') return
-  stopSound()
   revealSoundPending = audioStarted.value
   go('reveal')
 }
@@ -743,18 +740,20 @@ async function confirmCertificate() {
   }
 }
 
+function resetActivation() {
+  resetDemoClaim()
+  claimed.value = false
+}
+
 async function restart(resetClaim = false) {
   revealSoundPending = false
   audioAttempt++
   audioStarted.value = false
   audioStatus.value = 'idle'
-  stopSound()
+  stopSound(true)
   stopEffects()
   clearSceneTimers()
-  if (resetClaim) {
-    resetDemoClaim()
-    claimed.value = false
-  }
+  if (resetClaim) resetActivation()
   progress.value = { ...newProgress(), readCopy: resetClaim ? [] : progress.value.readCopy }
   revealAnimation.value = false
   feedPhase.value = undefined
@@ -925,7 +924,7 @@ async function restart(resetClaim = false) {
         <img :src="openSafeArt" :alt="texts.ui.openSafeAlt" width="1536" height="1024" draggable="false">
         <button class="hotspot envelope-hotspot hotspot-guide" type="button" :aria-label="texts.ui.envelope" @click="openEnvelope"><span class="hotspot-mark" aria-hidden="true" /></button>
       </div>
-      <LastLock v-else-if="panel === 'personal'" :claimed="claimed" :unlocked="progress.step === 'pass-open'" :checking="working" :demo-mode="demoMode" :demo-fill="demoFill" @pointerup.capture="startAudio" @verify="verifyPass" @activate="activatePass" @continue="go('bells')" @click="mechanismClick" />
+      <LastLock v-else-if="panel === 'personal'" :unlocked="progress.step === 'pass-open'" :checking="working" :demo-mode="demoMode" :demo-fill="demoFill" @pointerup.capture="startAudio" @verify="verifyPass" @continue="go('bells')" @click="mechanismClick" />
       <template v-else-if="panel === 'gift'">
         <Typewriter class="gift-letter" :blocks="texts.finale.congratulation" :read="progress.readCopy.includes('gift')" @finish="markRead('gift')">
           <template #actions="{ done }">
@@ -946,15 +945,19 @@ async function restart(resetClaim = false) {
           <a class="primary-button" :href="certificatePdf" download="ROOM27-DEMO.pdf" :aria-disabled="working || downloadCooldown" @click="downloadCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></a>
           <button v-if="progress.downloadStarted && !claimed" type="button" class="quiet-button" :disabled="working || downloadCooldown" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
         </div>
-        <p v-if="claimed" class="claimed-note" role="status">{{ texts.finale.confirmed }}</p>
+        <p v-if="claimed" class="claimed-note" role="status">{{ texts.ui.certificateActive }} {{ texts.finale.confirmed }}</p>
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
       </template>
       <template v-else-if="panel === 'settings' && developer">
-        <div class="developer-controls"><p>{{ texts.ui.developer }}</p><button class="quiet-button" type="button" @click="restart(true)">{{ texts.ui.reset }}</button></div>
+        <div class="developer-controls">
+          <p>{{ texts.ui.developer }}</p>
+          <button class="quiet-button" type="button" :disabled="!claimed" @click="resetActivation">{{ texts.ui.resetActivation }}</button>
+          <button class="quiet-button" type="button" @click="restart(true)">{{ texts.ui.reset }}</button>
+        </div>
       </template>
 
       <p v-if="panel !== 'personal' && telegramBrowser && audioStarted && audioStatus === 'retry'" class="sound-browser-hint">{{ texts.ui.soundBrowserHint }}</p>
-      <template v-if="['entry', 'terminal', 'lock', 'atlas', 'personal'].includes(panel) && !(panel === 'personal' && (claimed || progress.step === 'pass-open'))">
+      <template v-if="['entry', 'terminal', 'lock', 'atlas', 'personal'].includes(panel) && !(panel === 'personal' && progress.step === 'pass-open')">
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
         <p v-if="hint" class="inline-message hint-message" role="status">{{ hint }}</p>
         <div class="puzzle-help">

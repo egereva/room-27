@@ -82,3 +82,46 @@ test('открывает два окна финала, увеличивает с
   await download.click()
   expect((await repeated).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
 })
+
+test('тестовый сброс удаляет только активацию и позволяет снова подтвердить скачивание', async ({ page }) => {
+  const activationKey = 'room27:demo-claimed:v1'
+  const progressKey = 'room27:progress:v1'
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('./?dev=1')
+  await page.evaluate(({ activationKey, progressKey }) => {
+    localStorage.setItem(activationKey, '1')
+    localStorage.setItem(progressKey, JSON.stringify({
+      version: 4, step: 'reveal', giftOpened: true, downloadStarted: true, readCopy: ['intro', 'note', 'gift'],
+    }))
+    localStorage.setItem('room27:test-other-data', 'keep')
+  }, { activationKey, progressKey })
+  await page.reload()
+
+  const dialog = page.getByRole('dialog')
+  const certificate = page.getByRole('button', { name: texts.finale.openCertificate })
+  const close = page.getByRole('button', { name: texts.ui.close })
+  await certificate.click()
+  await expect(dialog.getByRole('status')).toContainText(texts.ui.certificateActive)
+  await close.click()
+  await close.click()
+  const savedProgress = await page.evaluate(key => localStorage.getItem(key), progressKey)
+  await page.getByRole('button', { name: texts.ui.settings }).click()
+  const reset = dialog.getByRole('button', { name: texts.ui.resetActivation })
+  await reset.click()
+  await expect(reset).toBeDisabled()
+  const storage = await page.evaluate(({ activationKey, progressKey }) => ({
+    activation: localStorage.getItem(activationKey),
+    progress: localStorage.getItem(progressKey),
+    other: localStorage.getItem('room27:test-other-data'),
+  }), { activationKey, progressKey })
+  expect(storage).toEqual({ activation: null, progress: savedProgress, other: 'keep' })
+
+  await page.reload()
+  await certificate.click()
+  await expect(dialog.getByText(texts.ui.certificateActive)).toHaveCount(0)
+  const retry = page.waitForEvent('download')
+  await dialog.getByRole('link', { name: texts.finale.download }).click()
+  expect((await retry).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
+  await dialog.getByRole('button', { name: texts.ui.confirm }).click()
+  await expect(dialog.getByRole('status')).toContainText(texts.ui.certificateActive)
+})

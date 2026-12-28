@@ -3,7 +3,7 @@ import type { Page } from '@playwright/test'
 import { texts } from '../app/data/texts'
 
 type AudioEvent = {
-  event: 'start' | 'stop' | 'blackout' | 'tone' | 'click' | 'partial'
+  event: 'start' | 'stop' | 'blackout' | 'tone' | 'click' | 'partial' | 'music-ramp'
   track?: 'ambience' | 'reveal' | 'effect'
   time: number
   offset?: number
@@ -11,6 +11,7 @@ type AudioEvent = {
   seam?: number
   hz?: number
   duration?: number
+  level?: number
   envelope?: [number, number][]
   waveform?: OscillatorType
   pose?: string
@@ -21,7 +22,10 @@ type AudioEvent = {
 }
 
 declare global {
-  interface Window { room27AudioEvents: AudioEvent[] }
+  interface Window {
+    room27AudioEvents: AudioEvent[]
+    room27Loop?: { buffer: AudioBuffer; end: number }
+  }
 }
 
 async function observeAudio(page: Page) {
@@ -34,9 +38,11 @@ async function observeAudio(page: Page) {
     const toneStop = OscillatorNode.prototype.stop
     const nodeConnect = AudioNode.prototype.connect
     const rampGain = AudioParam.prototype.exponentialRampToValueAtTime
+    const linearRamp = AudioParam.prototype.linearRampToValueAtTime
     const startTimes = new WeakMap<OscillatorNode, number>()
     const toneGains = new WeakMap<OscillatorNode, AudioParam>()
     const gainRamps = new WeakMap<AudioParam, [number, number][]>()
+    const bufferGains = new WeakMap<AudioParam, AudioBufferSourceNode>()
     AudioParam.prototype.exponentialRampToValueAtTime = function (value, time) {
       const ramps = gainRamps.get(this) ?? []
       ramps.push([value, time])
@@ -45,7 +51,15 @@ async function observeAudio(page: Page) {
     }
     AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
       if (this instanceof OscillatorNode && args[0] instanceof GainNode) toneGains.set(this, args[0].gain)
+      if (this instanceof AudioBufferSourceNode && args[0] instanceof GainNode) bufferGains.set(args[0].gain, this)
       return Reflect.apply(nodeConnect, this, args)
+    }
+    AudioParam.prototype.linearRampToValueAtTime = function (level, at) {
+      const source = bufferGains.get(this)
+      if (source?.loop) {
+        window.room27AudioEvents.push({ event: 'music-ramp', level, duration: at - source.context.currentTime, time: performance.now() })
+      }
+      return linearRamp.call(this, level, at)
     }
     AudioBufferSourceNode.prototype.start = function (...args) {
       if (this.buffer?.length === 1) return originalStart.apply(this, args)
@@ -54,6 +68,7 @@ async function observeAudio(page: Page) {
       const data = this.buffer?.getChannelData(0)
       const edge = this.buffer ? Math.round(this.loopEnd * this.buffer.sampleRate) : 0
       const seam = track === 'ambience' && data ? Math.abs(data[0] - data[edge - 1]) : undefined
+      if (track === 'ambience' && this.buffer) window.room27Loop = { buffer: this.buffer, end: this.loopEnd }
       originalStart.apply(this, args)
       window.room27AudioEvents.push({ event: 'start', track, time: performance.now(), offset: args[1] ?? 0, loopEnd: this.loopEnd, seam, duration: this.buffer?.duration, pose: document.querySelector<HTMLElement>('[data-scene=room] .scene-cat')?.dataset.pose, bubble: [...document.querySelectorAll('.cat-bubble')].at(-1)?.textContent ?? undefined, trayOpen: !!document.querySelector('.tray-dialog[open]'), monitorAwake: !!document.querySelector('.terminal-signal'), safeOpen: !!document.querySelector('.safe-dialog[open]') })
     }
@@ -101,12 +116,37 @@ test('проигрывает четыре высоты и ритм партит�
   await page.evaluate(() => localStorage.setItem('room27:sound:v1', '0'))
   await expect(page.getByRole('button', { name: 'Звук', exact: true })).toHaveCount(0)
   expect(await readStarts(page)).toEqual([])
+  const music = page.waitForResponse(/magic-of-the-season(?:\.[\w-]+)?\.mp3(?:\?.*)?$/)
   await page.getByRole('button', { name: 'Погнали!' }).click()
+  expect((await music).ok()).toBe(true)
   await expect.poll(async () => (await readStarts(page)).length).toBe(1)
   const [ambience] = await readStarts(page)
   expect(ambience.track).toBe('ambience')
-  expect(ambience.loopEnd).toBeCloseTo(23.82, 2)
+  expect(ambience.duration).toBeGreaterThan(164)
+  expect(ambience.duration).toBeLessThan(169)
+  expect(ambience.loopEnd).toBeCloseTo(ambience.duration! - .18, 4)
   expect(ambience.seam).toBeLessThan(0.01)
+  const loopError = await page.evaluate(async () => {
+    const { buffer, end } = window.room27Loop!
+    const rate = buffer.sampleRate
+    const before = Math.round(rate * .06)
+    const after = Math.round(rate * .34)
+    const offline = new OfflineAudioContext(buffer.numberOfChannels, before + after, rate)
+    const source = offline.createBufferSource()
+    source.buffer = buffer
+    source.loop = true
+    source.loopEnd = end
+    source.connect(offline.destination)
+    source.start(0, (Math.round(end * rate) - before) / rate)
+    const rendered = (await offline.startRendering()).getChannelData(0)
+    const expected = buffer.getChannelData(0)
+    let error = 0
+    for (let frame = 0; frame < after; frame++) {
+      error = Math.max(error, Math.abs(rendered[before + frame] - expected[frame]))
+    }
+    return error
+  })
+  expect(loopError).toBeLessThan(.005)
   await restoreBells(page)
   expect(await readAudio(page)).toEqual([])
   await page.getByRole('button', { name: 'Показать мелодию' }).click()
@@ -116,15 +156,15 @@ test('проигрывает четыре высоты и ритм партит�
   for (const [index, beats] of [.5, .5, 1, .5, .5, 1, .5, .5, .75, .25].entries()) {
     expect(Math.abs(notes[index + 1].time - notes[index].time - beats * 640)).toBeLessThan(115)
   }
-  expect(await readStarts(page)).toEqual([])
+  expect((await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
   for (const id of [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]) {
     await page.getByRole('button', { name: new RegExp(`^Колокольчик ${id}\\.`) }).click()
   }
   await expect(page.getByRole('button', { name: 'Открыть подарок' })).toBeEnabled()
   const events = await readAudio(page)
   const starts = events.filter(event => event.event === 'start')
-  expect(starts.map(event => event.track)).toEqual(['reveal'])
-  const [strike] = starts
+  expect(starts.map(event => event.track)).toEqual(['ambience', 'reveal'])
+  const [, strike] = starts
   const [release] = events.filter(event => event.event === 'blackout')
   expect(Math.abs(strike.time + (.65 - (strike.offset ?? 0)) * 1000 - release.time)).toBeLessThan(115)
 
@@ -169,7 +209,36 @@ test('обычный, медленный и ручной удары имеют �
   const manual = await take()
   const reference = signatures(normal)
   expect(signatures(manual)).toEqual([0, 7, 8, 9].flatMap(index => reference.slice(index * 3, index * 3 + 3)))
-  expect([...normal, ...slow, ...manual].filter(event => event.event === 'click' || event.event === 'start')).toEqual([])
+  expect([...normal, ...slow, ...manual]
+    .filter(event => event.event === 'click' || (event.event === 'start' && event.track !== 'ambience'))).toEqual([])
+})
+
+test('одна фоновая петля плавно меняет громкость с 12% до 1% на колокольчиках и обратно', async ({ page }) => {
+  await observeAudio(page)
+  await page.goto('./')
+  await page.evaluate(() => {
+    localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'pass-open' }))
+  })
+  await page.reload()
+  await page.getByRole('heading', { name: texts.room.personalLock.title }).click()
+  const levels = async () => (await readAudio(page)).filter(event => event.event === 'music-ramp')
+  await expect.poll(async () => (await levels()).map(event => event.level)).toEqual([.12])
+  await page.getByRole('button', { name: texts.room.personalLock.nextButton }).click()
+  await expect.poll(async () => (await levels()).at(-1)?.level).toBe(.01)
+  await page.getByRole('button', { name: texts.ui.show }).click()
+  await expect(page.getByRole('button', { name: texts.ui.repeat })).toBeEnabled({ timeout: 8000 })
+  expect((await levels()).at(-1)?.level).toBe(.01)
+  for (const id of [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]) {
+    await page.getByRole('button', { name: new RegExp(`^Колокольчик ${id}\\.`) }).click()
+  }
+  await expect(page.getByRole('button', { name: texts.finale.openGiftLabel })).toBeEnabled()
+  expect((await levels()).some(event => event.level === 0)).toBe(true)
+  await expect.poll(async () => (await levels()).at(-1)?.level, { timeout: 20000 }).toBe(.12)
+  const ramps = await levels()
+  expect(ramps.find(event => event.level === .01)?.duration).toBeGreaterThan(.4)
+  expect(ramps.at(-1)?.duration).toBeGreaterThan(.4)
+  expect((await readStarts(page)).map(event => event.track)).toEqual(['ambience', 'reveal'])
+  expect((await readAudio(page)).filter(event => event.event === 'stop' && event.track === 'ambience')).toEqual([])
 })
 
 test('раскрывает подарок при ошибке загрузки финальной записи', async ({ page }) => {

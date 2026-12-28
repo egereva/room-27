@@ -1,4 +1,4 @@
-import ambience from '../../ROOM27-final-upgrade/audio/ambience.mp3?url'
+import ambience from '../assets/magic-of-the-season.mp3?url'
 import reveal from '../../ROOM27-final-upgrade/audio/reveal.mp3?url'
 import deskBell from '../../ROOM27-playtest-upgrade/audio/desk-bell.mp3?url'
 import doorOpen from '../../ROOM27-playtest-upgrade/audio/door-open.mp3?url'
@@ -14,7 +14,9 @@ type Track = 'ambience' | 'reveal'
 
 export const revealBeatSeconds = 0.65
 const loopCrossfadeSeconds = 0.18
-const volume: Record<Track, number> = { ambience: 0.24, reveal: 0.55 }
+const volume: Record<Track, number> = { ambience: 0.12, reveal: 0.55 }
+const quietAmbienceVolume = 0.01
+const ambienceFadeSeconds = 0.55
 
 const effectVolume: Record<Effect, number> = { deskBell: .47, doorOpen: .41, doorClose: .37, safeUnlock: .46, catReject: .44, catPurr: .42 }
 
@@ -22,7 +24,14 @@ let context: AudioContext | undefined
 let resumeRequest: Promise<boolean> | undefined
 let reportFailure: (() => void) | undefined
 const buffers: Partial<Record<keyof typeof soundFiles, Promise<AudioBuffer | undefined>>> = {}
-let playing: { track: Track; source?: AudioBufferSourceNode; gain?: GainNode } | undefined
+interface Playback {
+  source?: AudioBufferSourceNode
+  gain?: GainNode
+  effectDuck?: GainNode
+  stopTimer?: ReturnType<typeof setTimeout>
+}
+const playing: Partial<Record<Track, Playback>> = {}
+let quietAmbience = false
 const effects = new Map<Effect, { source?: AudioBufferSourceNode }>()
 
 function blendLoopSeam(buffer: AudioBuffer) {
@@ -122,52 +131,110 @@ function whenRunning(audio: AudioContext) {
   return isRunning(audio) ? Promise.resolve(true) : resumeRequest ?? Promise.resolve(false)
 }
 
-export function stopSound() {
-  playing?.source?.stop()
-  playing = undefined
+function fadeGain(gain: AudioParam, level: number, now: number, seconds: number) {
+  const current = gain.value
+  gain.cancelScheduledValues(now)
+  gain.setValueAtTime(current, now)
+  gain.linearRampToValueAtTime(level, now + seconds)
+}
+
+function updateAmbienceLevel(seconds = ambienceFadeSeconds) {
+  const loop = playing.ambience
+  if (!context || !loop?.gain || loop.stopTimer !== undefined) return
+  const level = playing.reveal ? 0 : quietAmbience ? quietAmbienceVolume : volume.ambience
+  fadeGain(loop.gain.gain, level, context.currentTime, seconds)
+}
+
+export function setAmbienceQuiet(quiet: boolean) {
+  if (quietAmbience === quiet) return
+  quietAmbience = quiet
+  updateAmbienceLevel()
+}
+
+function stopTrack(cue: Track) {
+  const request = playing[cue]
+  if (!request) return
+  clearTimeout(request.stopTimer)
+  delete playing[cue]
+  request.source?.stop()
+}
+
+export function stopSound(fadeAmbience = false) {
+  stopTrack('reveal')
+  const loop = playing.ambience
+  if (fadeAmbience && loop?.gain && context?.state === 'running') {
+    const seconds = .22
+    clearTimeout(loop.stopTimer)
+    fadeGain(loop.gain.gain, 0, context.currentTime, seconds)
+    loop.stopTimer = setTimeout(() => {
+      if (playing.ambience === loop) stopTrack('ambience')
+    }, seconds * 1000)
+  } else {
+    stopTrack('ambience')
+  }
 }
 
 export function playSound(cue: Track, offset = 0) {
   const audio = context
-  if (!audio || playing?.track === cue) return
+  if (!audio) return
+  const active = playing[cue]
+  if (active) {
+    if (active.stopTimer !== undefined) {
+      clearTimeout(active.stopTimer)
+      active.stopTimer = undefined
+      updateAmbienceLevel()
+    }
+    return
+  }
 
-  stopSound()
-  const request: NonNullable<typeof playing> = { track: cue }
-  playing = request
+  const request: Playback = {}
+  playing[cue] = request
+  if (cue === 'reveal') updateAmbienceLevel(.08)
   const startedAt = performance.now()
 
+  function finish() {
+    if (playing[cue] !== request) return
+    delete playing[cue]
+    if (cue === 'reveal') updateAmbienceLevel()
+  }
+
   void Promise.all([loadTrack(audio, cue), whenRunning(audio)]).then(([buffer, running]) => {
-    if (playing !== request) return
+    if (playing[cue] !== request) return
     const elapsed = (performance.now() - startedAt) / 1000
     if (!buffer || !running || !isRunning(audio) || (cue === 'reveal' && elapsed > 0.12 + revealBeatSeconds - offset)) {
-      playing = undefined
+      finish()
       return
     }
 
     const source = audio.createBufferSource()
     const gain = audio.createGain()
     source.buffer = buffer
-    gain.gain.value = volume[cue]
-    source.connect(gain).connect(audio.destination)
+    gain.gain.value = cue === 'ambience' ? 0 : volume.reveal
+    request.source = source
+    request.gain = gain
+    source.connect(gain)
     source.onended = () => {
       source.disconnect()
       gain.disconnect()
-      if (playing === request) playing = undefined
+      request.effectDuck?.disconnect()
+      finish()
     }
     if (cue === 'ambience') {
+      // Separate scene and effect gain so an effect cannot raise the level during bells.
+      const effectDuck = audio.createGain()
+      gain.connect(effectDuck).connect(audio.destination)
+      request.effectDuck = effectDuck
       source.loop = true
       source.loopEnd = buffer.duration - loopCrossfadeSeconds
-      gain.gain.setValueAtTime(0, audio.currentTime)
-      gain.gain.linearRampToValueAtTime(volume[cue], audio.currentTime + 0.08)
+      updateAmbienceLevel(.28)
       source.start()
     } else {
+      gain.connect(audio.destination)
       source.start(0, Math.min(offset + elapsed, revealBeatSeconds))
     }
-    request.source = source
-    request.gain = gain
   }).catch(() => {
-    if (playing === request) {
-      playing = undefined
+    if (playing[cue] === request) {
+      finish()
       reportFailure?.()
     }
   })
@@ -199,13 +266,10 @@ export function playEffect(effect: Effect, duration?: number) {
       return
     }
     const now = audio.currentTime
-    if (playing?.track === 'ambience' && playing.gain) {
-      const gain = playing.gain.gain
-      const level = gain.value
-      gain.cancelScheduledValues(now)
-      gain.setValueAtTime(level, now)
-      gain.linearRampToValueAtTime(.13, now + .045)
-      gain.linearRampToValueAtTime(volume.ambience, now + Math.min(1.4, (duration ?? buffer.duration) + .15))
+    const ambienceDuck = playing.ambience?.effectDuck?.gain
+    if (ambienceDuck) {
+      fadeGain(ambienceDuck, .13 / .24, now, .045)
+      ambienceDuck.linearRampToValueAtTime(1, now + Math.min(1.4, (duration ?? buffer.duration) + .15))
     }
     const source = audio.createBufferSource()
     const gain = audio.createGain()
