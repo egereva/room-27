@@ -3,7 +3,7 @@ import { texts } from '../data/texts'
 import sprites from '../../ROOM27-polish/assets/bells-sprites.png?url'
 import { bells, bellPhrase } from '../game/puzzles'
 import type { BellId } from '../game/puzzles'
-import { playBellTone, prepareSound, stopBells } from '../game/sound'
+import { playBellTone, stopBells } from '../game/sound'
 
 const props = defineProps<{ count: number; heard: boolean }>()
 const emit = defineEmits<{ attempt: [value: { count: number; heard: boolean }]; complete: [] }>()
@@ -21,10 +21,10 @@ let glowTimer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 
 // Coordinates of the suspension eyes inside the 768 × 512 sprite cells.
-const anchors = [[428, 70, 116], [344, 65, 130], [429, 69, 135], [339, 88, 158]].map(([x, y, size]) => ({
+const anchors = [[428, 70, 1.45], [344, 65, 1.32], [429, 69, 1.10], [339, 88, .93]].map(([x, y, scale]) => ({
   '--eye-x': x! / 768 * 100 + '%',
   '--eye-y': y! / 512 * 100 + '%',
-  '--bell-width': size + '%',
+  '--bell-scale': scale,
 }))
 
 function saveAttempt(count: number, heard: boolean) {
@@ -51,7 +51,6 @@ function showPhrase() {
   phase.value = 'showing'
   saveAttempt(0, false)
   message.value = ''
-  prepareSound()
   const beat = slow.value ? .88 : .64
 
   function note(index: number) {

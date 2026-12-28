@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { texts } from '../app/data/texts'
 
 type AudioEvent = {
-  event: 'start' | 'stop' | 'blackout' | 'tone'
+  event: 'start' | 'stop' | 'blackout' | 'tone' | 'click'
   track?: 'ambience' | 'reveal' | 'effect'
   time: number
   offset?: number
@@ -29,6 +30,7 @@ async function observeAudio(page: Page) {
     const originalStop = AudioBufferSourceNode.prototype.stop
     const toneStart = OscillatorNode.prototype.start
     AudioBufferSourceNode.prototype.start = function (...args) {
+      if (this.buffer?.length === 1) return originalStart.apply(this, args)
       const track = this.loop ? 'ambience' : (this.buffer?.duration ?? 0) < 4 ? 'effect' : 'reveal'
       tracks.set(this, track)
       const data = this.buffer?.getChannelData(0)
@@ -44,6 +46,7 @@ async function observeAudio(page: Page) {
     OscillatorNode.prototype.start = function (...args) {
       toneStart.apply(this, args)
       if (this.frequency.value < 650) window.room27AudioEvents.push({ event: 'tone', time: performance.now(), hz: this.frequency.value })
+      if (this.type === 'triangle') window.room27AudioEvents.push({ event: 'click', time: performance.now() })
     }
     document.addEventListener('animationstart', event => {
       if (event.animationName === 'reveal-blackout') window.room27AudioEvents.push({ event: 'blackout', time: performance.now() })
@@ -97,7 +100,7 @@ test('проигрывает четыре высоты и ритм партит�
 
   await page.getByRole('button', { name: 'Открыть подарок' }).click()
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Сертификат на урок игры на барабанах' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: texts.finale.title })).toBeVisible()
   expect(await readStarts(page)).toEqual([])
 })
 
@@ -108,7 +111,8 @@ test('раскрывает подарок при ошибке загрузки �
   await restoreBells(page, true, 10)
   await page.getByRole('button', { name: /^Колокольчик 3\./ }).click()
   await page.getByRole('button', { name: 'Открыть подарок' }).click()
-  await expect(page.getByRole('button', { name: 'Хватаю!' })).toBeEnabled()
+  await page.getByRole('button', { name: texts.finale.openCertificate }).click()
+  await expect(page.getByRole('link', { name: 'Хватаю!' })).toBeEnabled()
   expect((await readStarts(page)).filter(event => event.track === 'reveal')).toEqual([])
 })
 
@@ -132,6 +136,13 @@ test('проигрывает эффекты только при соответс
   await expect.poll(async () => (await effects()).length).toBe(1)
   expect(hasDuration(await effects(), 1.6)).toBe(true)
   expect((await effects())[0].monitorAwake).toBe(true)
+  await bell.click()
+  expect(await effects()).toHaveLength(1)
+
+  await restore('corridor')
+  await page.getByRole('button', { name: 'Круглый замок' }).click()
+  await page.getByRole('button', { name: /^Внешнее кольцо/ }).click()
+  await expect.poll(async () => (await readAudio(page)).some(event => event.event === 'click')).toBe(true)
 
   await restore('room')
   await page.getByRole('button', { name: 'Красный холодильник' }).click()
@@ -159,4 +170,64 @@ test('проигрывает эффекты только при соответс
   await page.getByLabel('Код сейфа').press('Enter')
   await expect.poll(async () => hasDuration(await effects(), 1.75)).toBe(true)
   expect((await effects()).find(event => hasDuration([event], 1.75))?.safeOpen).toBe(true)
+})
+
+test('разблокирует звук в нажатии, повторяет запуск и восстанавливается после возврата и перезагрузки', async ({ page, isMobile }) => {
+  await observeAudio(page)
+  await page.addInitScript(() => {
+    const state = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, 'state')!.get!
+    const resume = AudioContext.prototype.resume
+    let blockedContext: AudioContext | undefined
+    Object.defineProperty(AudioContext.prototype, 'state', {
+      get() {
+        return !blockedContext || this === blockedContext ? 'suspended' : state.call(this)
+      },
+    })
+    AudioContext.prototype.resume = function () {
+      if (!blockedContext) {
+        blockedContext = this
+        document.documentElement.dataset.resumeGesture = String(navigator.userActivation?.isActive)
+        document.documentElement.dataset.resumeOnIntro = String(!!document.querySelector('.invitation'))
+      }
+      if (this === blockedContext) return Promise.reject(new DOMException('Gesture required', 'NotAllowedError'))
+      document.documentElement.dataset.resumed = 'true'
+      return resume.call(this)
+    }
+    const suspend = AudioContext.prototype.suspend
+    AudioContext.prototype.suspend = function () {
+      return suspend.call(this).then(() => { document.documentElement.dataset.suspended = 'true' })
+    }
+  })
+
+  await page.goto('./')
+  const start = page.getByRole('button', { name: texts.intro.start })
+  if (isMobile) await start.tap()
+  else await start.click()
+  await expect(page.locator('html')).toHaveAttribute('data-resume-gesture', 'true')
+  await expect(page.locator('html')).toHaveAttribute('data-resume-on-intro', 'true')
+  const retry = page.getByRole('button', { name: texts.ui.soundRetry })
+  await expect(retry).toBeVisible()
+  expect(await readStarts(page)).toEqual([])
+  if (isMobile) await retry.tap()
+  else await retry.click()
+  await expect.poll(async () => (await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+
+  const visibility = (hidden: boolean) => page.evaluate(hidden => {
+    Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+    delete document.documentElement.dataset.resumed
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+  await visibility(true)
+  await expect(page.locator('html')).toHaveAttribute('data-suspended', 'true')
+  await visibility(false)
+  await expect(page.locator('html')).toHaveAttribute('data-resumed', 'true')
+  await expect(page.locator('.hud .sound-button')).toHaveAttribute('data-audio', 'ready')
+  expect((await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+
+  await page.reload()
+  await expect(page.locator('[data-target=panel]')).toBeVisible()
+  expect(await readStarts(page)).toEqual([])
+  await retry.click()
+  await retry.click()
+  await expect.poll(async () => (await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
 })

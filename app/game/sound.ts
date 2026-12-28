@@ -19,10 +19,11 @@ const volume: Record<Track, number> = { ambience: 0.24, reveal: 0.55 }
 const effectVolume: Record<Effect, number> = { deskBell: .47, doorOpen: .41, doorClose: .37, safeUnlock: .46, catReject: .44, catPurr: .42 }
 
 let context: AudioContext | undefined
+let resumeRequest: Promise<boolean> | undefined
+let reportFailure: (() => void) | undefined
 const buffers: Partial<Record<keyof typeof soundFiles, Promise<AudioBuffer | undefined>>> = {}
 let playing: { track: Track; source?: AudioBufferSourceNode; gain?: GainNode } | undefined
 const effects = new Map<Effect, { source?: AudioBufferSourceNode }>()
-let effectsWarming = false
 
 function blendLoopSeam(buffer: AudioBuffer) {
   const overlap = Math.round(buffer.sampleRate * loopCrossfadeSeconds)
@@ -50,19 +51,75 @@ function loadTrack(audio: AudioContext, track: keyof typeof soundFiles) {
     })
     .catch(() => {
       delete buffers[track]
+      reportFailure?.()
       return undefined
     })
 }
 
-export function prepareSound() {
+export function unlockSound(onFailure: () => void, retry = false) {
+  reportFailure = onFailure
   try {
-    const audio = context ??= new AudioContext()
-    if (audio.state !== 'running') void audio.resume().catch(() => undefined)
+    if (retry && context) {
+      stopSound()
+      stopEffects()
+      stopBells()
+      if (context.state !== 'closed') void context.close().catch(() => undefined)
+      context = undefined
+    }
+
+    const Audio = globalThis.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!Audio) return Promise.resolve(false)
+    const created = !context || context.state === 'closed'
+    if (created) context = new Audio()
+    const audio = context!
+    if (created || audio.state !== 'running') {
+      // Start a silent buffer inside the gesture, including in WebKit webviews.
+      const source = audio.createBufferSource()
+      source.buffer = audio.createBuffer(1, 1, audio.sampleRate)
+      source.connect(audio.destination)
+      source.onended = () => source.disconnect()
+      source.start()
+    }
+    const running = resumeSound()
     void loadTrack(audio, 'reveal')
-    return audio
+    return running
   } catch {
-    return undefined
+    return Promise.resolve(false)
   }
+}
+
+export function resumeSound(): Promise<boolean> {
+  const audio = context
+  if (!audio || audio.state === 'closed') return Promise.resolve(false)
+  if (audio.state === 'running') return Promise.resolve(true)
+
+  // Some autoplay policies leave resume() pending until another gesture.
+  const resumed = audio.resume().then(() => audio.state === 'running', () => false)
+  const request = new Promise<boolean>(resolve => {
+    const timeout = setTimeout(() => resolve(false), 1200)
+    void resumed.then(running => {
+      clearTimeout(timeout)
+      resolve(running)
+    })
+  })
+  resumeRequest = request
+  return request
+}
+
+export function suspendSound() {
+  if (context?.state === 'running') void context.suspend().catch(() => undefined)
+}
+
+export function soundNeedsResume() {
+  return context?.state !== 'running'
+}
+
+function isRunning(audio: AudioContext) {
+  return audio === context && audio.state === 'running'
+}
+
+function whenRunning(audio: AudioContext) {
+  return isRunning(audio) ? Promise.resolve(true) : resumeRequest ?? Promise.resolve(false)
 }
 
 export function stopSound() {
@@ -71,7 +128,7 @@ export function stopSound() {
 }
 
 export function playSound(cue: Track, offset = 0) {
-  const audio = prepareSound()
+  const audio = context
   if (!audio || playing?.track === cue) return
 
   stopSound()
@@ -79,10 +136,10 @@ export function playSound(cue: Track, offset = 0) {
   playing = request
   const startedAt = performance.now()
 
-  void loadTrack(audio, cue).then(buffer => {
+  void Promise.all([loadTrack(audio, cue), whenRunning(audio)]).then(([buffer, running]) => {
     if (playing !== request) return
     const elapsed = (performance.now() - startedAt) / 1000
-    if (!buffer || (cue === 'reveal' && (audio.state !== 'running' || elapsed > 0.12 + revealBeatSeconds - offset))) {
+    if (!buffer || !running || !isRunning(audio) || (cue === 'reveal' && elapsed > 0.12 + revealBeatSeconds - offset)) {
       playing = undefined
       return
     }
@@ -109,7 +166,10 @@ export function playSound(cue: Track, offset = 0) {
     request.source = source
     request.gain = gain
   }).catch(() => {
-    if (playing === request) playing = undefined
+    if (playing === request) {
+      playing = undefined
+      reportFailure?.()
+    }
   })
 }
 
@@ -121,22 +181,20 @@ export function stopEffects() {
 }
 
 export function warmEffects() {
-  if (effectsWarming) return
-  const audio = prepareSound()
+  const audio = context
   if (!audio) return
-  effectsWarming = true
   for (const effect of Object.keys(effectFiles) as Effect[]) void loadTrack(audio, effect)
 }
 
 export function playEffect(effect: Effect, duration?: number) {
-  const audio = prepareSound()
+  const audio = context
   if (!audio || effects.has(effect)) return
   const request: { source?: AudioBufferSourceNode } = {}
   effects.set(effect, request)
   const requestedAt = performance.now()
-  void loadTrack(audio, effect).then(buffer => {
+  void Promise.all([loadTrack(audio, effect), whenRunning(audio)]).then(([buffer, running]) => {
     if (effects.get(effect) !== request) return
-    if (!buffer || audio.state !== 'running' || performance.now() - requestedAt > 700) {
+    if (!buffer || !running || !isRunning(audio) || performance.now() - requestedAt > 700) {
       effects.delete(effect)
       return
     }
@@ -162,14 +220,27 @@ export function playEffect(effect: Effect, duration?: number) {
     if (duration) source.start(0, 0, duration)
     else source.start()
     request.source = source
-  }).catch(() => { if (effects.get(effect) === request) effects.delete(effect) })
+  }).catch(() => {
+    if (effects.get(effect) === request) {
+      effects.delete(effect)
+      reportFailure?.()
+    }
+  })
 }
 
 let tick: OscillatorNode | undefined
 
 export function playMechanismClick() {
-  const audio = prepareSound()
-  if (!audio || audio.state !== 'running') return
+  const audio = context
+  if (!audio) return
+  if (isRunning(audio)) return clickMechanism(audio)
+  const requestedAt = performance.now()
+  void whenRunning(audio).then(running => {
+    if (running && isRunning(audio) && performance.now() - requestedAt < 120) clickMechanism(audio)
+  })
+}
+
+function clickMechanism(audio: AudioContext) {
   tick?.stop()
   const start = audio.currentTime
   const oscillator = audio.createOscillator()
@@ -200,13 +271,16 @@ export function stopBells() {
 }
 
 export function playBellTone(hz: number, seconds: number) {
-  const audio = prepareSound()
+  const audio = context
   if (!audio) return
-  if (audio.state === 'running') return ringBell(audio, hz, seconds)
+  if (isRunning(audio)) return ringBell(audio, hz, seconds)
   const generation = bellGeneration
-  void audio.resume().then(() => {
-    if (generation === bellGeneration) ringBell(audio, hz, seconds)
-  }).catch(() => undefined)
+  const requestedAt = performance.now()
+  void whenRunning(audio).then(running => {
+    if (running && isRunning(audio) && generation === bellGeneration && performance.now() - requestedAt < 120) {
+      ringBell(audio, hz, seconds)
+    }
+  })
 }
 
 function ringBell(audio: AudioContext, hz: number, seconds: number) {

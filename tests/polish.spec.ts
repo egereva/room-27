@@ -80,10 +80,48 @@ test('сбрасывает неверный ручной повтор, изол�
   await expect(phase(page)).toHaveAttribute('data-phase', 'winning')
   await page.clock.runFor(2000)
   await expect(reveal(page)).toHaveCount(1)
-  await expect(page.getByRole('button', { name: 'Хватаю!' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Хватаю!' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Открыть подарок' })).toBeVisible()
   await expect(page.locator('.bell-challenge')).toHaveCount(0)
   await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).step, progressKey)).toBe('reveal')
+})
+
+test('подвешивает четыре колокольчика разных размеров в один ряд', async ({ page, isMobile }, info) => {
+  await page.goto('./')
+  await restore(page, 'bells')
+  const widths = isMobile ? [320, 375, 390, 430] : [1440]
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: isMobile ? 700 : 900 })
+    const rack = page.locator('.bell-rack')
+    const boxes = await rack.locator('.bell-button').evaluateAll(buttons => buttons.map(button => {
+      const { x, y, width, height, right } = button.getBoundingClientRect()
+      const metal = button.querySelector('.bell-metal')!
+      const bounds = metal.getBoundingClientRect()
+      const support = button.querySelector('.bell-hanging')!.getBoundingClientRect()
+      const eye = getComputedStyle(metal).transformOrigin.split(' ').map(value => parseFloat(value))
+      return {
+        x, y, width, height, right, visibleHeight: bounds.height,
+        aspect: bounds.width / bounds.height,
+        strung: Math.abs(bounds.x + eye[0] - (support.x + support.width / 2)) < 1
+          && Math.abs(bounds.y + eye[1] - support.bottom) < 1
+          && support.top < button.parentElement!.getBoundingClientRect().top + 7,
+        hittable: document.elementFromPoint(x + width / 2, y + height / 2)?.closest('button') === button,
+      }
+    }))
+    expect(boxes).toHaveLength(4)
+    expect(new Set(boxes.map(box => box.y)).size).toBe(1)
+    for (const [index, box] of boxes.entries()) {
+      expect(box.width).toBeGreaterThanOrEqual(44)
+      expect(box.height).toBeGreaterThanOrEqual(44)
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.right).toBeLessThanOrEqual(width)
+      expect(box.aspect).toBeCloseTo(1.5)
+      expect(box.strung && box.hittable).toBe(true)
+      if (index > 0) expect(boxes[index - 1].visibleHeight - box.visibleHeight).toBeGreaterThan(4)
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+    await screenshot(page, info, `bells-${width}`)
+  }
 })
 
 test('выдаёт 2, показывает реакцию кота и сохраняет открытие сейфа', async ({ page }) => {

@@ -61,8 +61,13 @@ function tap(event: MouseEvent, index: number) {
     suppressedClick = undefined
     return
   }
+  if (event.detail === 0) spin(index, 1)
+  else spinAtPointer(event, index)
+}
+
+function spinAtPointer(event: MouseEvent, index: number) {
   const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  spin(index, event.detail === 0 || event.clientY < box.top + box.height / 2 ? 1 : -1)
+  spin(index, event.clientY < box.top + box.height / 2 ? 1 : -1)
 }
 
 function pointerDown(event: PointerEvent, index: number) {
@@ -78,9 +83,14 @@ function pointerUp(event: PointerEvent, index: number) {
   if (!start || start.index !== index || start.pointer !== event.pointerId) return
   gesture = undefined
   const delta = event.clientY - start.y
-  if (Math.abs(delta) < 14 || Math.abs(delta) <= Math.abs(event.clientX - start.x)) return
-  suppressedClick = index
-  spin(index, delta < 0 ? 1 : -1)
+  const horizontal = Math.abs(event.clientX - start.x)
+  if (Math.abs(delta) >= 14 && Math.abs(delta) > horizontal) {
+    suppressedClick = index
+    spin(index, delta < 0 ? 1 : -1)
+  } else if (event.pointerType === 'touch' && Math.abs(delta) < 14 && horizontal < 14) {
+    suppressedClick = index
+    spinAtPointer(event, index)
+  }
 }
 
 function scroll(event: WheelEvent, index: number) {
