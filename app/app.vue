@@ -42,6 +42,7 @@ const audioStatus = ref<'idle' | 'starting' | 'ready' | 'retry'>('idle')
 const telegramBrowser = ref(false)
 const openingGift = ref(false)
 const demoMode = giftService.mode === 'demo'
+const certificateTaken = computed(() => demoMode ? progress.value.downloadStarted : claimed.value)
 const downloadCooldown = ref(false)
 const panel = ref<Panel | null>(null)
 const sceneTitle = ref<HTMLElement>()
@@ -778,14 +779,17 @@ function openGift(event: MouseEvent) {
 }
 
 function downloadCertificate(event: MouseEvent) {
-  if (working.value || downloadCooldown.value) {
+  if (working.value || downloadCooldown.value || certificateTaken.value) {
     event.preventDefault()
     return
   }
   progress.value.downloadStarted = true
   if (!certificateCelebration.value) {
     certificateCelebration.value = true
-    void nextTick(() => certificateCompletion.value?.scrollIntoView({ block: 'nearest' }))
+    void nextTick(() => {
+      if (certificateTaken.value) certificateCompletion.value?.focus({ preventScroll: true })
+      certificateCompletion.value?.scrollIntoView({ block: 'nearest' })
+    })
   }
   downloadCooldown.value = true
   downloadTimer = setTimeout(() => { downloadCooldown.value = false }, 700)
@@ -818,7 +822,7 @@ async function restart(resetClaim = false) {
   stopSound(true)
   stopEffects()
   clearSceneTimers()
-  if (resetClaim) resetActivation()
+  if (resetClaim || demoMode) resetActivation()
   progress.value = { ...newProgress(), readCopy: !resetClaim && progress.value.readCopy.includes('note') ? ['note'] : [] }
   resetAssist()
   revealAnimation.value = false
@@ -918,7 +922,7 @@ async function restart(resetClaim = false) {
           <span class="scene-number" aria-hidden="true">{{ scene.number }}</span>
           <div class="location-text"><h2 ref="sceneTitle" tabindex="-1">{{ scene.name }}</h2><p v-if="progress.step === 'street'" class="street-story">{{ texts.street.intro }}</p><p v-else role="status">{{ notice || (catReply ? '' : progressMessage) }}</p></div>
         </div>
-        <button v-if="fragmentCount" class="hud-button fragment-button" :class="{ 'fragment-arrival': rewardPulse }" type="button" :aria-label="texts.ui.fragmentCount(fragmentCount)" @click="open('fragments', $event.currentTarget)"><span class="fragment-icon" aria-hidden="true">▦</span> {{ fragmentCount }}/4</button>
+        <button v-if="fragmentCount" class="hud-button fragment-button" :class="{ 'fragment-arrival': rewardPulse }" type="button" :aria-label="texts.ui.fragmentCount(fragmentCount)" @click="open('fragments', $event.currentTarget)"><span class="fragment-icon" aria-hidden="true">▦</span> <span class="fragment-count">{{ fragmentCount }}/4</span></button>
       </template>
     </footer>
 
@@ -1006,19 +1010,21 @@ async function restart(resetClaim = false) {
         </Typewriter>
       </template>
       <template v-else-if="panel === 'certificate'">
-        <div ref="certificateViewport" class="certificate-viewport" :class="{ 'certificate-zoomed': certificateZoom }" :tabindex="certificateZoom ? 0 : undefined" :aria-label="texts.ui.demoPreview">
-          <img :src="certificatePreview" width="1800" height="1200" :alt="texts.ui.demoPreview">
-        </div>
-        <button class="quiet-button certificate-zoom-button" type="button" :aria-pressed="certificateZoom" @click="toggleCertificateZoom">{{ certificateZoom ? texts.finale.zoomOut : texts.finale.zoomIn }}</button>
-        <p class="gift-urgency">{{ texts.finale.urgency }}</p>
+        <template v-if="!certificateTaken">
+          <div ref="certificateViewport" class="certificate-viewport" :class="{ 'certificate-zoomed': certificateZoom }" :tabindex="certificateZoom ? 0 : undefined" :aria-label="texts.ui.demoPreview">
+            <img :src="certificatePreview" width="1800" height="1200" :alt="texts.ui.demoPreview">
+          </div>
+          <button class="quiet-button certificate-zoom-button" type="button" :aria-pressed="certificateZoom" @click="toggleCertificateZoom">{{ certificateZoom ? texts.finale.zoomOut : texts.finale.zoomIn }}</button>
+          <p class="gift-urgency">{{ texts.finale.urgency }}</p>
+        </template>
         <div class="gift-actions">
-          <a class="primary-button" :href="certificatePdf" download="ROOM27-DEMO.pdf" :aria-disabled="working || downloadCooldown" @click="downloadCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></a>
+          <a v-show="!certificateTaken" class="primary-button" :href="certificatePdf" download="ROOM27-DEMO.pdf" :aria-disabled="working || downloadCooldown" @click="downloadCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></a>
           <button v-if="progress.downloadStarted && !claimed" type="button" class="quiet-button" :disabled="working || downloadCooldown" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
         </div>
         <div role="status" aria-atomic="true">
-          <div v-if="certificateCelebration" class="certificate-celebration">
+          <div v-if="certificateTaken || certificateCelebration" class="certificate-celebration" :class="{ 'certificate-celebration-enter': certificateCelebration }">
             <p class="certificate-acknowledgement">{{ texts.finale.confirmed }}</p>
-            <p ref="certificateCompletion" class="certificate-completion">{{ texts.finale.completion }}</p>
+            <p ref="certificateCompletion" class="certificate-completion" tabindex="-1">{{ texts.finale.completion }}</p>
           </div>
         </div>
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>

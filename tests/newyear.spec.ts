@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { texts } from '../app/data/texts'
 
-test('открывает два окна финала, увеличивает сертификат и повторно скачивает PDF', async ({ page, isMobile }) => {
+test('увеличивает демо-сертификат и после скачивания показывает получение до конца прохода', async ({ page, isMobile }) => {
   await page.setViewportSize({ width: 320, height: 540 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('./')
@@ -71,6 +71,9 @@ test('открывает два окна финала, увеличивает с
   expect(pdf.equals(await readFile('app/assets/demo-certificate.pdf'))).toBe(true)
   await expect(acknowledgement).toBeVisible()
   await expect(completion).toBeVisible()
+  await expect(preview).toHaveCount(0)
+  await expect(download).toHaveCount(0)
+  await expect(card.getByText(texts.finale.urgency)).toHaveCount(0)
   await expect(completion).toBeInViewport({ ratio: 1 })
   expect(await completion.evaluate(node => node.scrollWidth)).toBe(await completion.evaluate(node => node.clientWidth))
   expect(await card.evaluate(node => node.scrollWidth)).toBe(await card.evaluate(node => node.clientWidth))
@@ -80,25 +83,20 @@ test('открывает два окна финала, увеличивает с
 
   await page.reload()
   await certificate.click()
-  await expect(completion).toHaveCount(0)
-  await expect(download).toBeEnabled()
+  await expect(completion).toBeVisible()
+  await expect(preview).toHaveCount(0)
+  await expect(download).toHaveCount(0)
   await expect(confirm).toBeEnabled()
   await confirm.click()
   await expect(confirm).toHaveCount(0)
   expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBe('1')
   await page.reload()
   await certificate.click()
-  await expect(completion).toHaveCount(0)
-  await expect(acknowledgement).toHaveCount(0)
-  await expect(card).not.toContainText('Сертификат уже активирован.')
-  const repeated = page.waitForEvent('download')
-  await download.click()
-  expect((await repeated).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
   await expect(completion).toBeVisible()
-  await expect(download).toBeEnabled()
-  const sameWindow = page.waitForEvent('download')
-  await download.click()
-  expect((await sameWindow).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
+  await expect(acknowledgement).toBeVisible()
+  await expect(download).toHaveCount(0)
+  await expect(confirm).toHaveCount(0)
+  expect(files).toEqual(['ROOM27-DEMO.pdf'])
 })
 
 test('при появлении коробки ореол усиливается, блик проходит один раз и коробка остаётся доступной', async ({ page }) => {
@@ -145,7 +143,7 @@ test('при появлении коробки ореол усиливается
   await expect(page.getByRole('heading', { name: texts.finale.title })).toBeVisible()
 })
 
-test('тестовый сброс удаляет только активацию и позволяет снова подтвердить скачивание', async ({ page }) => {
+test('тестовый сброс позволяет снова подтвердить получение в том же проходе', async ({ page }) => {
   const activationKey = 'room27:demo-claimed:v1'
   const progressKey = 'room27:progress:v1'
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -163,7 +161,7 @@ test('тестовый сброс удаляет только активацию
   const certificate = page.getByRole('button', { name: texts.finale.openCertificate })
   const close = page.getByRole('button', { name: texts.ui.close })
   await certificate.click()
-  await expect(dialog.getByRole('status')).toBeEmpty()
+  await expect(dialog.getByRole('status')).toContainText(texts.finale.completion)
   await expect(dialog.getByRole('button', { name: texts.ui.confirm })).toHaveCount(0)
   await close.click()
   await close.click()
@@ -181,10 +179,8 @@ test('тестовый сброс удаляет только активацию
 
   await page.reload()
   await certificate.click()
-  await expect(dialog.getByRole('status')).toBeEmpty()
-  const retry = page.waitForEvent('download')
-  await dialog.getByRole('link', { name: texts.finale.download }).click()
-  expect((await retry).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
+  await expect(dialog.getByRole('status')).toContainText(texts.finale.completion)
+  await expect(dialog.getByRole('link', { name: texts.finale.download })).toHaveCount(0)
   await dialog.getByRole('button', { name: texts.ui.confirm }).click()
   await expect(dialog.getByRole('status')).toContainText(texts.finale.completion)
   expect(await page.evaluate(key => localStorage.getItem(key), activationKey)).toBe('1')

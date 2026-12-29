@@ -237,7 +237,7 @@ test('поздравление в старом сохранении запуск
   await page.goto('./')
   await page.evaluate(key => {
     localStorage.setItem(key, JSON.stringify({
-      version: 4, step: 'reveal', giftOpened: true, downloadStarted: true, readCopy: ['intro', 'note', 'gift'],
+      version: 4, step: 'reveal', giftOpened: true, readCopy: ['intro', 'note', 'gift'],
       texts: { finale: { title: 'Устаревший текст из тестового сохранения' } },
     }))
   }, progressKey)

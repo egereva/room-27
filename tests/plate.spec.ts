@@ -100,13 +100,14 @@ test('границы тарелки двигаются мышью и касан�
 })
 
 test('старые попытки восстанавливаются по сохранённому порядку', async ({ page }) => {
-  await page.goto('./?dev=1')
   const attempt = { version: 4, step: 'street', order: ['carbs', 'fat', 'protein'] }
-  for (const plateShares of [undefined, { protein: .6, fat: .3, carbs: .2 }]) {
-    await page.evaluate(({ key, saved }) => localStorage.setItem(key, JSON.stringify(saved)), {
-      key: progressKey, saved: { ...attempt, plateShares },
-    })
-    await page.reload()
+  await page.addInitScript(({ key, saved }) => {
+    const invalid = new URLSearchParams(location.search).has('invalid-shares')
+    const plateShares = invalid ? { protein: .6, fat: .3, carbs: .2 } : undefined
+    localStorage.setItem(key, JSON.stringify({ ...saved, plateShares }))
+  }, { key: progressKey, saved: attempt })
+  for (const path of ['./?dev=1', './?dev=1&invalid-shares=1']) {
+    await page.goto(path)
     await button(page, texts.hotspots.panel).click()
     expect(await shares(page)).toEqual([56, 28, 16])
   }

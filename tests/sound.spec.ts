@@ -108,7 +108,7 @@ async function restoreBells(page: Page, heardPhrase = false, bellCount = 0) {
     localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'bells', heardPhrase, bellCount }))
   }, { heardPhrase, bellCount })
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Ну что ещё?!' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: texts.bells.title })).toBeVisible()
 }
 
 test('проигрывает четыре высоты и ритм партитуры, синхронизирует финал после доверенного жеста', async ({ page }) => {
