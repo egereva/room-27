@@ -15,8 +15,8 @@ import AssistButton from './components/AssistButton.vue'
 import Typewriter from './components/Typewriter.vue'
 import { useAssistClock } from './game/assistClock'
 import type { AssistPuzzle } from './game/assistClock'
-import { notifyDemoConfirmation, readDemoNotificationToken } from './game/demoNotifications'
-import { demoCertificateName, demoCertificateStage, demoClaimKey, demoCode, giftService, prepareDemoCertificate, resetDemoClaim } from './game/gift'
+import { demoCertificateUrl, useDemoNotifications } from './game/demoNotifications'
+import { demoCertificateName, demoCertificateStage, demoClaimKey, demoCode, giftService, prepareDemoCertificate, qaGiftService } from './game/gift'
 import { fragmentSteps, newProgress, readProgress, saveProgress, steps } from './game/progress'
 import type { ReadableCopy, Step, StoryCopy } from './game/progress'
 import { bellPhrase, orders, shuffledOrder, stars, treats } from './game/puzzles'
@@ -31,6 +31,7 @@ import openSafeArt from '../ROOM27-playtest-upgrade/assets/open-safe.png?url'
 import trayArt from '../ROOM27-final-upgrade/assets/treat-tray.png?url'
 import certificatePreview from './assets/demo-certificate.png?url'
 import certificatePdf from './assets/demo-certificate.pdf?url'
+import giftSheet from './assets/newyear/gift-box-states.png?url'
 
 type Panel = OrderKind | 'reward' | 'lock' | 'tray' | 'atlas' | 'papers' | 'container' | 'open-safe' | 'personal' | 'fragments' | 'settings' | 'gift' | 'certificate' | 'acknowledgement' | 'completion'
 
@@ -48,19 +49,30 @@ const telegramBrowser = ref(false)
 const openingGift = ref(false)
 const demoMode = giftService.mode === 'demo'
 const notifyUrl = useRuntimeConfig().public.room27NotifyUrl
-let notificationToken: string | undefined
+const notifications = useDemoNotifications(notifyUrl)
+const { authorized: notificationAuthorized, latest: notificationEvent, retryable: retryableNotifications } = notifications
+const qaRequested = ref(false)
+const qaChecking = ref(false)
+const qaError = ref(false)
+const qaInput = ref('')
+const activeGiftService = computed(() => qaRequested.value ? qaGiftService : giftService)
 const certificateStage = computed(() => demoMode
   ? demoCertificateStage(progress.value.downloadStarted, claimed.value)
   : claimed.value ? 'complete' : 'unavailable')
 const certificateFile = shallowRef<File>()
-const downloadSupported = ref(true)
+const certificateAttachment = demoCertificateUrl(notifyUrl)
+const preferFiles = ref(false)
 const downloadLoading = ref(false)
 const downloadError = ref(false)
 const sharing = ref(false)
 const canShareCertificate = computed(() => {
   const file = certificateFile.value
-  return !!file && typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] }) === true
+  if (!file || typeof navigator.share !== 'function') return false
+  try { return navigator.canShare?.({ files: [file] }) === true } catch { return false }
 })
+const shareFirst = computed(() => preferFiles.value && canShareCertificate.value)
+const giftArtwork = ref<string>()
+let warmingGiftArtwork = false
 const acknowledgementDuration = 1200
 const panel = ref<Panel | null>(null)
 const awaitingCertificateConfirmation = computed(() => panel.value === 'certificate' && certificateStage.value === 'pending')
@@ -68,6 +80,7 @@ const sceneTitle = ref<HTMLElement>()
 const startButton = ref<HTMLButtonElement>()
 const certificateButton = ref<HTMLButtonElement>()
 const certificateZoom = ref(false)
+const certificateLinkVisible = ref(false)
 const certificateViewport = ref<HTMLElement>()
 const certificateConfirm = ref<HTMLButtonElement>()
 const feedback = ref('')
@@ -189,7 +202,7 @@ const nextScene = computed(() => {
   if (intro.value || sceneId.value === 'room') return undefined
   const ids: SceneId[] = ['street', 'reception', 'corridor', 'room', 'bells', 'reveal']
   const next = ids[ids.indexOf(sceneId.value) + 1]
-  return next ? scenes[next].image : undefined
+  return next && next !== 'reveal' ? scenes[next].image : undefined
 })
 const progressMessage = computed(() => {
   switch (progress.value.step) {
@@ -221,29 +234,67 @@ const snow = Array.from({ length: 22 }, (_, index) => ({
 }))
 
 watch(progress, value => {
-  if (ready.value) saveProgress(value)
+  if (ready.value) saveProgress(value, qaRequested.value)
 }, { deep: true, flush: 'sync' })
 watch(() => progress.value.step, armFridgeLight)
 watch(sceneId, scene => setAmbienceQuiet(scene === 'bells'), { flush: 'sync' })
+watch([ready, sceneId], ([active, scene]) => {
+  if (active && (scene === 'bells' || scene === 'reveal')) warmRevealArt(scene === 'reveal')
+})
 
 function refreshClaim(event: StorageEvent) {
-  if (event.key === demoClaimKey || event.key === null) void giftService.isClaimed().then(value => { claimed.value = value })
+  if (!qaRequested.value && (event.key === demoClaimKey || event.key === null)) {
+    void giftService.isClaimed().then(value => { claimed.value = value })
+  }
 }
 
-onMounted(async () => {
-  notificationToken = readDemoNotificationToken()
-  progress.value = readProgress()
-  saveProgress(progress.value)
+onMounted(() => {
+  const search = new URLSearchParams(location.search)
+  qaRequested.value = demoMode && search.get('qa') === '1'
+  notifications.initialize(qaRequested.value)
+  telegramBrowser.value = /Telegram/i.test(navigator.userAgent)
+  preferFiles.value = telegramBrowser.value || /iPhone|iPad|iPod/i.test(navigator.userAgent)
+    || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+  developer.value = demoMode && (qaRequested.value || search.get('dev') === '1')
+  window.addEventListener('storage', refreshClaim)
+  document.addEventListener('visibilitychange', updateAudioVisibility)
+  window.addEventListener('focus', updateAudioVisibility)
+  window.addEventListener('pageshow', updateAudioVisibility)
+  window.addEventListener('pagehide', pauseAudio)
+  if (qaRequested.value) {
+    if (notificationAuthorized.value) void unlockQa()
+  } else void restoreGame()
+})
+
+function freshProgress() {
+  const progress = newProgress()
+  return qaRequested.value ? { ...progress, step: 'reveal' as const, readStory: { gift: storyRevisions.gift } } : progress
+}
+
+async function unlockQa(pasted?: string) {
+  if (qaChecking.value || ready.value) return
+  qaChecking.value = true
+  qaError.value = false
+  qaInput.value = ''
+  try {
+    if (await notifications.checkAccess(pasted)) await restoreGame()
+    else qaError.value = true
+  } finally {
+    qaChecking.value = false
+  }
+}
+
+async function restoreGame() {
+  const saved = readProgress(qaRequested.value)
+  progress.value = qaRequested.value && saved.step !== 'reveal' ? freshProgress() : saved
+  saveProgress(progress.value, qaRequested.value)
   audioMuted.value = loadAudioMute()
   audioStatus.value = audioMuted.value ? 'muted' : intro.value ? 'idle' : 'retry'
   observeAudioDiagnostics(() => {
     audioDiagnostics.value = getAudioDiagnostics()
     if (audioStatus.value === 'ready' && soundNeedsResume() && !document.hidden) audioStatus.value = 'retry'
   })
-  telegramBrowser.value = /Telegram/i.test(navigator.userAgent)
-  downloadSupported.value = 'download' in HTMLAnchorElement.prototype
-  developer.value = demoMode && new URLSearchParams(location.search).get('dev') === '1'
-  claimed.value = await giftService.isClaimed()
+  claimed.value = await activeGiftService.value.isClaimed()
   ready.value = true
   if (progress.value.step === 'safe-open') open('open-safe')
   if (progress.value.step === 'personal' || progress.value.step === 'pass-open') open('personal')
@@ -261,12 +312,7 @@ onMounted(async () => {
     case 'corridor': speak(texts.corridor.cat); break
     case 'room': speak(texts.room.catHungry); break
   }
-  window.addEventListener('storage', refreshClaim)
-  document.addEventListener('visibilitychange', updateAudioVisibility)
-  window.addEventListener('focus', updateAudioVisibility)
-  window.addEventListener('pageshow', updateAudioVisibility)
-  window.addEventListener('pagehide', pauseAudio)
-})
+}
 
 onBeforeUnmount(() => {
   window.removeEventListener('storage', refreshClaim)
@@ -373,6 +419,24 @@ function roofGreeting() {
   catReplyKey.value++
 }
 
+function warmRevealArt(visible: boolean) {
+  if (giftArtwork.value || warmingGiftArtwork) return
+  warmingGiftArtwork = true
+  const background = new Image()
+  background.fetchPriority = 'low'
+  background.src = scenes.reveal.image
+  void background.decode?.().catch(() => undefined)
+
+  const box = new Image()
+  box.fetchPriority = visible ? 'high' : 'low'
+  box.onload = async () => {
+    try { await box.decode?.(); giftArtwork.value = giftSheet } catch { /* The button is already available. */ }
+    warmingGiftArtwork = false
+  }
+  box.onerror = () => { warmingGiftArtwork = false }
+  box.src = giftSheet
+}
+
 function clearSceneTimers() {
   for (const timer of [noticeTimer, moveTimer, attentionTimer, idleTimer, replyTimer, feedTimer, unlockTimer, wakeTimer, inventoryTimer, giftTimer, confirmationTimer]) clearTimeout(timer)
   cancelAnimationFrame(feedFrame)
@@ -429,6 +493,7 @@ function open(next: Panel, target?: EventTarget | null) {
   hintLevel.value = 0
   input.value = ''
   certificateZoom.value = false
+  certificateLinkVisible.value = false
   panel.value = next
   armFridgeLight()
 }
@@ -506,7 +571,7 @@ function go(step: Step) {
   const focusScene = () => {
     moving.value = false
     if (sceneId.value === 'bells') document.getElementById('bells-title')?.focus()
-    else sceneTitle.value?.focus()
+    else if (!panel.value) sceneTitle.value?.focus()
     if (step === 'street') speak(texts.street.cat, 'panel')
     if (step === 'reception') speak(texts.reception.cat)
     if (step === 'corridor') speak(texts.corridor.cat, 'lock')
@@ -837,7 +902,8 @@ function help() {
 }
 
 function openGift(event: MouseEvent) {
-  if (progress.value.step !== 'reveal' || moving.value || openingGift.value) return
+  if (progress.value.step !== 'reveal' || openingGift.value) return
+  if (certificateStage.value !== 'complete') void prepareCertificate()
   if (progress.value.giftOpened) return open('gift', event.currentTarget)
   openingGift.value = true
   progress.value.giftOpened = true
@@ -847,7 +913,7 @@ function openGift(event: MouseEvent) {
   giftTimer = setTimeout(() => {
     openingGift.value = false
     open('gift', target)
-  }, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 520)
+  }, !giftArtwork.value || matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 520)
 }
 
 function openCertificate() {
@@ -920,6 +986,13 @@ async function shareCertificate() {
   }
 }
 
+function offerCertificateLink() {
+  if (!certificateAttachment || working.value || sharing.value) return
+  certificateLinkVisible.value = true
+  try { void navigator.clipboard?.writeText(certificateAttachment).catch(() => undefined) } catch { /* The address is selectable. */ }
+  markDownloadStarted()
+}
+
 function showAcknowledgement(duration: number) {
   open('acknowledgement')
   confirmationTimer = setTimeout(() => {
@@ -935,8 +1008,8 @@ async function confirmCertificate() {
   working.value = true
   feedback.value = ''
   try {
-    await giftService.confirm()
-    claimed.value = await giftService.isClaimed()
+    await activeGiftService.value.confirm()
+    claimed.value = await activeGiftService.value.isClaimed()
     if (!claimed.value) {
       feedback.value = texts.ui.confirmRetry
     } else {
@@ -944,7 +1017,7 @@ async function confirmCertificate() {
         progress.value.certificateAcknowledgementUntil = Date.now() + acknowledgementDuration
         showAcknowledgement(acknowledgementDuration)
       }
-      if (demoMode) void notifyDemoConfirmation(notifyUrl, notificationToken, playthroughId)
+      if (demoMode) void notifications.send(playthroughId)
     }
   } catch {
     feedback.value = texts.ui.confirmRetry
@@ -954,7 +1027,7 @@ async function confirmCertificate() {
 }
 
 function resetActivation() {
-  resetDemoClaim()
+  activeGiftService.value.reset()
   claimed.value = false
   if (progress.value.certificateAcknowledgementUntil !== undefined) progress.value.certificateAcknowledgementUntil = undefined
 }
@@ -969,8 +1042,8 @@ async function restart(resetClaim = false) {
   stopEffects()
   clearSceneTimers()
   if (resetClaim || demoMode) resetActivation()
-  progress.value = { ...newProgress(), readCopy: !resetClaim && progress.value.readCopy.includes('note') ? ['note'] : [] }
-  resetAssist()
+  progress.value = { ...freshProgress(), readCopy: !resetClaim && progress.value.readCopy.includes('note') ? ['note'] : [] }
+  if (!qaRequested.value) resetAssist()
   revealAnimation.value = false
   feedPhase.value = undefined
   openingGift.value = false
@@ -980,7 +1053,10 @@ async function restart(resetClaim = false) {
   moving.value = false
   notice.value = ''
   await close(false)
-  if (startButton.value?.disabled) document.querySelector<HTMLElement>('.invitation .typing-skip')?.focus()
+  if (qaRequested.value) {
+    roofGreeting()
+    document.querySelector<HTMLElement>('.roof-box')?.focus()
+  } else if (startButton.value?.disabled) document.querySelector<HTMLElement>('.invitation .typing-skip')?.focus()
   else startButton.value?.focus()
 }
 </script>
@@ -1050,7 +1126,7 @@ async function restart(resetClaim = false) {
           </template>
           <template v-else>
             <h1 ref="sceneTitle" tabindex="-1" class="sr-only">{{ scene.name }}</h1>
-            <RooftopGift :opened="progress.giftOpened" :busy="openingGift" :moving="moving" @open="openGift">
+            <RooftopGift :opened="progress.giftOpened" :busy="openingGift" :sheet="giftArtwork" @open="openGift">
               <div class="snow roof-snow" aria-hidden="true"><i v-for="(flake, index) in snow" :key="index" :style="flake" /></div>
             </RooftopGift>
           </template>
@@ -1169,9 +1245,17 @@ async function restart(resetClaim = false) {
           <p class="gift-urgency">{{ texts.finale.urgency }}</p>
         </template>
         <div class="gift-actions">
-          <a v-if="downloadSupported && certificateStage !== 'complete'" :class="certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :href="certificatePdf" :download="demoCertificateName" :aria-disabled="working || sharing || downloadLoading" @click="downloadCertificate" @auxclick.prevent>{{ texts.finale.download }} <span aria-hidden="true">↓</span></a>
-          <button v-if="canShareCertificate && certificateStage !== 'complete'" type="button" class="quiet-button" :disabled="working || sharing" @click="shareCertificate">Сохранить через меню</button>
+          <button v-if="shareFirst" type="button" :class="certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :disabled="working || sharing" @click="shareCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></button>
+          <p v-if="shareFirst && certificateStage === 'available'" class="certificate-save-hint">Если доступно, выбери «Сохранить в Файлы».</p>
+          <a v-if="certificateAttachment && certificateStage !== 'complete'" :class="shareFirst || certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :href="certificateAttachment" :download="demoCertificateName" target="room27-certificate-download" :aria-disabled="working || sharing || downloadLoading" @click="downloadCertificate" @auxclick.prevent>{{ shareFirst ? 'Скачать PDF' : texts.finale.download }} <span aria-hidden="true">↓</span></a>
+          <iframe name="room27-certificate-download" title="Загрузка сертификата" sandbox="allow-downloads" hidden />
+          <button v-if="canShareCertificate && !shareFirst" type="button" class="quiet-button" :disabled="working || sharing" @click="shareCertificate">Сохранить через меню</button>
           <button v-if="certificateStage === 'pending'" ref="certificateConfirm" type="button" class="primary-button certificate-confirm" :disabled="working || sharing" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
+        </div>
+        <button v-if="certificateAttachment && (preferFiles || certificateStage === 'pending')" type="button" class="quiet-button" :disabled="working || sharing" @click="offerCertificateLink">Скопировать адрес PDF</button>
+        <div v-if="certificateLinkVisible" class="certificate-copy">
+          <label for="certificate-copy">Открой этот адрес вручную в Safari и сохрани PDF в «Файлы».</label>
+          <input id="certificate-copy" :value="certificateAttachment" type="text" readonly>
         </div>
         <p v-if="downloadError" class="inline-message" role="status">{{ texts.ui.downloadRetry }}</p>
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
@@ -1185,8 +1269,16 @@ async function restart(resetClaim = false) {
             <dt>Последняя попытка</dt><dd>{{ audioDiagnostics.result }}</dd>
             <dt>Ошибки</dt><dd>{{ audioDiagnostics.errors.join('\n') || '—' }}</dd>
           </dl>
+          <dl class="audio-diagnostics notification-diagnostics" aria-label="Диагностика уведомлений">
+            <dt>Тестовая авторизация</dt><dd data-notify="authorization">{{ notificationAuthorized ? 'да' : 'нет' }}</dd>
+            <dt>Состояние запроса</dt><dd data-notify="state">{{ notificationEvent?.state ?? 'idle' }}</dd>
+            <dt>HTTP-статус</dt><dd data-notify="http">{{ notificationEvent?.http ?? '—' }}</dd>
+            <dt>Код ошибки</dt><dd data-notify="error">{{ notificationEvent?.code ?? '—' }}</dd>
+            <dt>ID события</dt><dd data-notify="id">{{ notificationEvent?.id ?? '—' }}</dd>
+          </dl>
+          <button v-for="event in retryableNotifications" :key="event.id" class="quiet-button" type="button" :disabled="!notificationAuthorized" @click="notifications.send(event.id)">Повторить запрос {{ event.id }}</button>
           <button class="quiet-button" type="button" :disabled="!claimed" @click="resetActivation">{{ texts.ui.resetActivation }}</button>
-          <button class="quiet-button" type="button" @click="restart(true)">{{ texts.ui.reset }}</button>
+          <button class="quiet-button" type="button" @click="restart(true)">{{ qaRequested ? 'Начать новый QA-тест' : texts.ui.reset }}</button>
         </div>
       </template>
 
@@ -1202,4 +1294,14 @@ async function restart(resetClaim = false) {
     </GameDialog>
     <p v-if="!panel && telegramBrowser && audioStarted && audioStatus === 'retry'" class="sound-browser-hint sound-browser-hint-page" role="status">{{ texts.ui.soundBrowserHint }}</p>
   </div>
+  <main v-else-if="qaRequested" class="qa-gate">
+    <h1>ROOM 27 · QA</h1>
+    <p v-if="qaChecking" role="status">Проверяем тестовый доступ…</p>
+    <form v-else class="code-form" @submit.prevent="unlockQa(qaInput)">
+      <label for="qa-link">Вставь защищённую тестовую ссылку</label>
+      <input id="qa-link" v-model="qaInput" type="password" autocomplete="off" autocapitalize="off" :spellcheck="false" required>
+      <button class="primary-button" type="submit">Открыть QA</button>
+      <p v-if="qaError" class="inline-message" role="status">Тестовый доступ не подтверждён. Проверь ссылку и соединение.</p>
+    </form>
+  </main>
 </template>

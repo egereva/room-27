@@ -138,8 +138,8 @@ onBeforeUnmount(() => {
     </div>
     <div class="bell-actions">
       <button class="primary-button" type="button" :disabled="checkingAudio || phase === 'showing' || phase === 'winning'" @click="showPhrase()">{{ phase === 'answer' ? texts.ui.repeat : texts.ui.show }}</button>
-      <button v-if="soundBlocked" class="quiet-button" type="button" data-audio-control @click="showWithoutSound">{{ texts.ui.bellWithoutSound }}</button>
       <button class="quiet-button" type="button" :aria-pressed="slow" :disabled="phase === 'showing' || phase === 'winning'" @click="slow = !slow">{{ texts.ui.slow }}</button>
+      <button v-if="soundBlocked" class="quiet-button" type="button" data-audio-control @click="showWithoutSound">{{ texts.ui.bellWithoutSound }}</button>
       <AssistButton :visible="assistReady" :pressed="assist" :disabled="phase !== 'answer'" @activate="assist = !assist" />
     </div>
     <span v-if="assist && phase === 'answer' && next" class="sr-only" role="status">{{ texts.ui.nextBell(next.id) }}</span>

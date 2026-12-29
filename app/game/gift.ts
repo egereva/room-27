@@ -3,12 +3,12 @@ export interface GiftService {
   isClaimed(): Promise<boolean>
   verify(code: string): Promise<boolean>
   confirm(): Promise<void>
+  reset(): void
 }
 
 export const demoClaimKey = 'room27:demo-claimed:v1'
 export const demoCode = '01012000'
 export const demoCertificateName = 'ROOM27-DEMO.pdf'
-let claimInMemory: boolean | undefined
 
 export function demoCertificateStage(downloadStarted: boolean, confirmed: boolean) {
   if (!downloadStarted) return 'available'
@@ -23,36 +23,39 @@ export async function prepareDemoCertificate(url: string, signal: AbortSignal) {
   return new File([file], demoCertificateName, { type: 'application/pdf' })
 }
 
-async function isClaimed() {
-  if (claimInMemory !== undefined) return claimInMemory
-  try {
-    return localStorage.getItem(demoClaimKey) === '1'
-  } catch {
-    return false
+function demoGiftService(storage: () => Storage, key: string): GiftService {
+  let claimInMemory: boolean | undefined
+  return {
+    mode: 'demo',
+    async isClaimed() {
+      if (claimInMemory !== undefined) return claimInMemory
+      try {
+        return storage().getItem(key) === '1'
+      } catch {
+        return false
+      }
+    },
+    async verify(code) {
+      return code.replace(/[.\s]/g, '') === demoCode
+    },
+    async confirm() {
+      try {
+        storage().setItem(key, '1')
+        claimInMemory = undefined
+      } catch {
+        claimInMemory = true
+      }
+    },
+    reset() {
+      try {
+        storage().removeItem(key)
+        claimInMemory = undefined
+      } catch {
+        claimInMemory = false
+      }
+    },
   }
 }
 
-export const giftService: GiftService = {
-  mode: 'demo',
-  isClaimed,
-  async verify(code) {
-    return code.replace(/[.\s]/g, '') === demoCode
-  },
-  async confirm() {
-    try {
-      localStorage.setItem(demoClaimKey, '1')
-      claimInMemory = undefined
-    } catch {
-      claimInMemory = true
-    }
-  },
-}
-
-export function resetDemoClaim() {
-  try {
-    localStorage.removeItem(demoClaimKey)
-    claimInMemory = undefined
-  } catch {
-    claimInMemory = false
-  }
-}
+export const giftService = demoGiftService(() => localStorage, demoClaimKey)
+export const qaGiftService = demoGiftService(() => sessionStorage, 'room27:qa-demo-claimed:v1')

@@ -46,7 +46,7 @@ export const texts = {
     atlas: {
       title: 'Шагай по звёздам',
       instruction: 'Посмотрим, что получится',
-      question: 'И что это за херня?🤯',
+      question: 'И что это за херь?🤯',
     },
     reward: { title: 'Да ну?!', text: 'Запиши что ли:)', button: 'Ох уж эти олени' },
     note: {
@@ -128,7 +128,7 @@ export const texts = {
     bellLabel: (id: number, height: string) => 'Колокольчик ' + id + '. ' + height,
     nextBell: (id: number) => 'Следующий колокольчик ' + id,
     count: (count: number, total: number) => count + ' из ' + total,
-    show: 'Показать мелодию', repeat: 'Показать ещё раз', slow: 'Медленный показ',
+    show: 'Играй, шарманка🔔', repeat: 'Показать ещё раз', slow: 'Помедленней, я записываю',
     watch: 'Смотри', yourTurn: 'Теперь твоя очередь', bellError: 'Не совпало. Начни с первого удара.',
     bellSuccess: 'Получилось. Ещё мгновение…',
     demoPreview: 'Демонстрационный сертификат на урок игры на барабанах',

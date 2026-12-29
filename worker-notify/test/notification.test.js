@@ -8,6 +8,8 @@ import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare'
 
 const migration = await readFile(new URL('../migrations/0001_room27_demo_notifications.sql', import.meta.url), 'utf8')
 const scriptPath = fileURLToPath(new URL('../src/index.js', import.meta.url))
+const modulesRoot = fileURLToPath(new URL('../../', import.meta.url))
+const certificatePath = fileURLToPath(new URL('../../app/assets/demo-certificate.pdf', import.meta.url))
 const origin = 'https://egereva.github.io'
 const testChatId = '-123456'
 const testBotToken = '123456:mock-only'
@@ -18,8 +20,8 @@ async function setup(t, { migrate = true, bindings = {}, outboundService } = {})
   const replies = []
   let unexpectedRequests = 0
   const worker = new Miniflare(convertV4MiniflareOptions({
-    modules: true,
-    scriptPath,
+    modulesRoot,
+    modules: [{ type: 'ESModule', path: scriptPath }, { type: 'Data', path: certificatePath }],
     compatibilityDate: '2026-12-17',
     d1Databases: { DB: 'room27-notify-test' },
     bindings: {
@@ -47,7 +49,7 @@ async function setup(t, { migrate = true, bindings = {}, outboundService } = {})
   const applyMigration = () => db.batch(migration.split(';').map(statement => statement.trim())
     .filter(Boolean).map(statement => db.prepare(statement)))
   if (migrate) await applyMigration()
-  const post = (playthroughId, init = {}) => worker.dispatchFetch(confirmUrl, {
+  const post = (playthroughId, init = {}) => worker.dispatchFetch(init.url ?? confirmUrl, {
     method: 'POST',
     headers: {
       Origin: origin,
@@ -136,6 +138,33 @@ test('CORS ограничен origin игры, токен проверяется
   assert.equal(forbiddenPreflight.status, 403)
   assert.equal(forbiddenPreflight.headers.get('Access-Control-Allow-Origin'), null)
   assert.equal(await db.prepare('SELECT count(*) AS total FROM room27_demo_rate_limit').first('total'), 0)
+  assert.equal(await db.prepare('SELECT count(*) AS total FROM room27_demo_notifications').first('total'), 0)
+})
+
+test('выдаёт только встроенный демо-PDF с заголовками вложения', async t => {
+  const { worker } = await setup(t, { migrate: false })
+  const url = 'http://worker.test/v1/demo/certificate'
+  const original = await readFile(certificatePath)
+  for (const method of ['GET', 'HEAD']) {
+    const response = await worker.dispatchFetch(url, { method })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Content-Type'), 'application/pdf')
+    assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="ROOM27-DEMO.pdf"')
+    assert.equal(Number(response.headers.get('Content-Length')), original.length)
+    const received = Buffer.from(await response.arrayBuffer())
+    assert.ok(method === 'GET' ? received.equals(original) : received.length === 0)
+  }
+  await status(await worker.dispatchFetch(`${url}?url=https://other.invalid/file.pdf`), 404, 'not_found')
+  await status(await worker.dispatchFetch(url, { method: 'POST' }), 405, 'method_not_allowed')
+})
+
+test('QA открывается только с проверенным тестовым токеном и не создаёт уведомление', async t => {
+  const { db, post } = await setup(t)
+  const url = 'http://worker.test/v1/demo/access'
+  await status(await post(undefined, { url, headers: { Authorization: '' } }), 401, 'unauthorized')
+  const authorized = await post(undefined, { url })
+  assert.equal(authorized.status, 204)
+  assert.equal(authorized.headers.get('Access-Control-Allow-Origin'), origin)
   assert.equal(await db.prepare('SELECT count(*) AS total FROM room27_demo_notifications').first('total'), 0)
 })
 

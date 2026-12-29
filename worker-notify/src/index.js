@@ -1,4 +1,8 @@
+import demoPdf from '../../app/assets/demo-certificate.pdf'
+
 const confirmPath = '/v1/demo/confirm'
+const accessPath = '/v1/demo/access'
+const certificatePath = '/v1/demo/certificate'
 const tokenFormat = /^Bearer ([A-Za-z0-9_-]{43})$/
 const digestFormat = /^[0-9a-f]{64}$/
 const playthroughIdFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -33,6 +37,24 @@ function reply(status, code, origin, headers) {
   if (origin) responseHeaders.set('Access-Control-Allow-Origin', origin)
   return code ? Response.json({ status: code }, { status, headers: responseHeaders })
     : new Response(null, { status, headers: responseHeaders })
+}
+
+function demoCertificate(request) {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return reply(405, 'method_not_allowed', null, { Allow: 'GET, HEAD' })
+  }
+  return new Response(request.method === 'HEAD' ? null : demoPdf, { headers: {
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': 'attachment; filename="ROOM27-DEMO.pdf"',
+    'Content-Length': String(demoPdf.byteLength),
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'public, max-age=3600',
+  } })
+}
+
+function confirmationReply(status, code, origin, playthroughId, headers) {
+  console.log(JSON.stringify({ event: 'demo_confirmation', id: playthroughId, http: status, code }))
+  return reply(status, code, origin, headers)
 }
 
 async function authorized(request, expectedDigest) {
@@ -97,8 +119,12 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
     const origin = request.headers.get('Origin')
-    if (url.pathname !== confirmPath || url.search) return reply(404, 'not_found')
-    if (!origin || origin !== env.ALLOWED_ORIGIN) return reply(403, 'origin_forbidden')
+    if (url.search) return reply(404, 'not_found')
+    if (url.pathname === certificatePath) return demoCertificate(request)
+    const confirming = url.pathname === confirmPath
+    if (!confirming && url.pathname !== accessPath) return reply(404, 'not_found')
+    const respond = confirming ? confirmationReply : reply
+    if (!origin || origin !== env.ALLOWED_ORIGIN) return respond(403, 'origin_forbidden')
     if (request.method === 'OPTIONS' && request.headers.get('Access-Control-Request-Method') === 'POST') {
       return reply(204, null, origin, {
         'Access-Control-Allow-Methods': 'POST',
@@ -108,32 +134,35 @@ export default {
     }
     if (request.method !== 'POST') return reply(405, 'method_not_allowed', origin, { Allow: 'POST, OPTIONS' })
 
+    let eventId
     try {
-      if (!await authorized(request, env.ROOM27_TEST_TOKEN_SHA256)) return reply(401, 'unauthorized', origin)
+      if (!await authorized(request, env.ROOM27_TEST_TOKEN_SHA256)) return respond(401, 'unauthorized', origin)
+      if (!confirming) return reply(204, null, origin)
       if (!/^\d+:[A-Za-z0-9_-]+$/.test(env.TELEGRAM_BOT_TOKEN ?? '') || !env.TELEGRAM_CHAT_ID) {
-        return reply(503, 'unavailable', origin)
+        return confirmationReply(503, 'unavailable', origin)
       }
 
       const confirmedAt = Date.now()
       const minute = Math.floor(confirmedAt / minuteMs)
       const counted = await env.DB.prepare(countRequestSql).bind(minute, requestsPerMinute).first()
-      if (!counted) return reply(429, 'rate_limited', origin, {
+      if (!counted) return confirmationReply(429, 'rate_limited', origin, undefined, {
         'Retry-After': String(Math.ceil((minuteMs - confirmedAt % minuteMs) / 1000)),
       })
 
       const { playthroughId, error, code } = await readConfirmation(request)
-      if (error) return reply(error, code, origin)
+      if (error) return confirmationReply(error, code, origin)
+      eventId = playthroughId
       // Only the request that inserts the row can contact Telegram.
       const reserved = await env.DB.prepare(reserveNotificationSql).bind(playthroughId, confirmedAt).first()
-      if (!reserved) return reply(200, 'duplicate', origin)
+      if (!reserved) return confirmationReply(200, 'duplicate', origin, eventId)
 
       const delivery = deliverAndRecord(env, playthroughId, confirmedAt).catch(() => undefined)
       ctx.waitUntil(delivery)
       const status = await delivery
-      if (!status) return reply(503, 'unavailable', origin)
-      return reply(status === 'sent' ? 200 : 502, status, origin)
+      if (!status) return confirmationReply(503, 'unavailable', origin, eventId)
+      return confirmationReply(status === 'sent' ? 200 : 502, status, origin, eventId)
     } catch { /* Responses and logs must never contain credentials or upstream errors. */
-      return reply(503, 'unavailable', origin)
+      return respond(503, 'unavailable', origin, eventId)
     }
   },
 }

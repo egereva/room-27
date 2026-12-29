@@ -35,10 +35,12 @@ const sprite = computed(() => poses[pose.value])
 const position = computed(() => placements[props.scene])
 
 onMounted(() => {
-  const preloads = props.scene === 'room' ? [poses.pleased, poses.fed] : props.scene === 'reception' ? [poses.fed, poses.right] : []
+  const preloads = props.scene === 'room' ? [poses.pleased, poses.fed]
+    : props.scene === 'reception' ? [poses.fed, poses.right] : props.scene === 'bells' ? [poses.dance] : []
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
   for (const pose of preloads) {
     const image = new Image()
+    if (props.scene === 'bells') image.fetchPriority = 'low'
     image.src = reduced ? pose.still : pose.image
     void image.decode().catch(() => undefined)
   }

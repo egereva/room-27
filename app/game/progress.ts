@@ -3,9 +3,10 @@ import type { TreatId } from './puzzles'
 import { minimumShare, plateSectors } from './plate'
 import type { PlateShares } from './plate'
 import type { FragmentId } from './scenes'
+import { playthroughIdPattern } from './demoNotifications'
 
 const progressKey = 'room27:progress:v1'
-const playthroughIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const qaProgressKey = 'room27:qa-progress:v1'
 export const steps = ['intro', 'street', 'street-open', 'reception', 'reception-awake', 'key', 'corridor', 'corridor-open', 'room', 'atlas', 'note', 'safe', 'safe-open', 'personal', 'pass-open', 'bells', 'reveal'] as const
 export type Step = typeof steps[number]
 const readableCopy = ['intro', 'note', 'gift'] as const
@@ -53,10 +54,10 @@ function validPlateShares(value: PlateShares | undefined): value is PlateShares 
     && Math.abs(shares.reduce((total, share) => total + share, 0) - 1) < tolerance
 }
 
-export function readProgress(): Progress {
+export function readProgress(qa = false): Progress {
   const defaults = newProgress()
   try {
-    const saved: unknown = JSON.parse(localStorage.getItem(progressKey) ?? 'null')
+    const saved: unknown = JSON.parse((qa ? sessionStorage.getItem(qaProgressKey) : localStorage.getItem(progressKey)) ?? 'null')
     if (!saved || typeof saved !== 'object' || !('step' in saved) || !steps.some(step => step === saved.step)) return defaults
     const data = saved as Partial<Progress> & { version?: number }
     let step = saved.step as Step
@@ -116,9 +117,10 @@ export function readProgress(): Progress {
   }
 }
 
-export function saveProgress(progress: Progress) {
+export function saveProgress(progress: Progress, qa = false) {
   try {
-    localStorage.setItem(progressKey, JSON.stringify(progress))
+    if (qa) sessionStorage.setItem(qaProgressKey, JSON.stringify(progress))
+    else localStorage.setItem(progressKey, JSON.stringify(progress))
   } catch {
     // The current playthrough still works when browser storage is unavailable.
   }

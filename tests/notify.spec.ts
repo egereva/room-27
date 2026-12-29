@@ -1,11 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { texts } from '../app/data/texts'
+import { demoAttachment, serveDemoAttachment } from './demo-attachment'
 
 const notifyRoute = '**/v1/demo/confirm'
 const progressKey = 'room27:progress:v1'
 
 test('тестовая ссылка переживает перезагрузку, а сбой уведомления оставляет финал доступным', async ({ page }) => {
+  await serveDemoAttachment(page)
   const token = randomBytes(32).toString('base64url')
   const attempts: string[] = []
   let releaseReply!: () => void
@@ -36,7 +38,7 @@ test('тестовая ссылка переживает перезагрузк�
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(`./#room27-test=${token}`)
 
-  const download = page.getByRole('link', { name: texts.finale.download, exact: true })
+  const download = demoAttachment(page)
   const confirm = page.getByRole('button', { name: texts.ui.confirm, exact: true })
   const acknowledgement = page.getByRole('dialog', { name: texts.finale.confirmed, exact: true })
   const finalCard = page.getByRole('dialog', { name: texts.finale.completion, exact: true })
@@ -107,4 +109,70 @@ test('обычная ссылка завершает игру без запро�
   await page.getByRole('button', { name: texts.ui.confirm, exact: true }).click()
   await expect(page.getByRole('dialog', { name: texts.finale.completion, exact: true })).toBeVisible()
   expect(requests).toBe(0)
+})
+
+test('QA проверяет токен в Worker и вручную повторяет прерванный запрос с тем же ID', async ({ page }) => {
+  await serveDemoAttachment(page)
+  const token = randomBytes(32).toString('base64url')
+  const cors = () => ({ 'access-control-allow-origin': new URL(page.url()).origin })
+  const attempts: string[] = []
+  await page.route('**/v1/demo/access', async route => {
+    const permitted = await route.request().headerValue('authorization') === `Bearer ${token}`
+    return route.fulfill({ status: permitted ? 204 : 401, headers: cors() })
+  })
+  await page.route(notifyRoute, async route => {
+    const request = route.request()
+    expect(await request.headerValue('authorization') === `Bearer ${token}`).toBe(true)
+    attempts.push(request.postDataJSON().playthroughId)
+    if (attempts.length === 1) return route.abort('failed')
+    return route.fulfill({ status: 200, json: { status: 'duplicate' }, headers: cors() })
+  })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript(key => {
+    localStorage.setItem('room27:audio-muted:v1', '1')
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ version: 4, step: 'corridor' }))
+  }, progressKey)
+  await page.goto('./?qa=1')
+  const roof = page.getByRole('button', { name: texts.finale.openGiftLabel })
+  const input = page.getByLabel('Вставь защищённую тестовую ссылку')
+  const unlock = page.getByRole('button', { name: 'Открыть QA' })
+  await expect(roof).toHaveCount(0)
+  await input.fill(randomBytes(32).toString('base64url'))
+  await unlock.click()
+  await expect(page.getByRole('status')).toHaveText(/Тестовый доступ не подтверждён/)
+  await expect(roof).toHaveCount(0)
+  // Telegram may deliver the QA URL without its fragment. Pasting restores access.
+  const privateLink = new URL(page.url())
+  privateLink.hash = `room27-test=${token}`
+  await input.fill(privateLink.href)
+  await unlock.click()
+  await roof.click()
+  await page.getByRole('button', { name: texts.finale.openCertificate }).click()
+  const received = page.waitForEvent('download')
+  await demoAttachment(page).click()
+  expect((await received).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
+  await page.getByRole('button', { name: texts.ui.confirm, exact: true }).click()
+  const finalCard = page.getByRole('dialog', { name: texts.finale.completion, exact: true })
+  await expect(finalCard).toBeVisible()
+  await expect.poll(() => attempts.length).toBe(1)
+  const id = attempts[0]
+  await page.reload()
+  await expect(finalCard).toBeVisible()
+  expect(attempts).toEqual([id])
+  await page.getByRole('button', { name: texts.ui.close }).click()
+  await page.getByRole('button', { name: texts.ui.settings }).click()
+  await expect(page.locator('[data-notify=authorization]')).toHaveText('да')
+  await expect(page.locator('[data-notify=state]')).toHaveText('retry')
+  await expect(page.locator('[data-notify=error]')).toHaveText(/network_error|interrupted/)
+  await expect(page.locator('[data-notify=id]')).toHaveText(id)
+  await page.getByRole('button', { name: `Повторить запрос ${id}` }).click()
+  await expect(page.locator('[data-notify=state]')).toHaveText('duplicate')
+  await expect(page.locator('[data-notify=http]')).toHaveText('200')
+  expect(attempts).toEqual([id, id])
+  expect(await page.evaluate(token => document.body.textContent?.includes(token), token)).toBe(false)
+  await page.getByRole('button', { name: 'Начать новый QA-тест' }).click()
+  await expect(roof).toBeEnabled()
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('room27:qa-progress:v1')!).playthroughId)).not.toBe(id)
+  expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)!).step, progressKey)).toBe('corridor')
+  expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBeNull()
 })

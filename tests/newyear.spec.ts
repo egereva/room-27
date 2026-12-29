@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { texts } from '../app/data/texts'
+import { demoAttachment, serveDemoAttachment } from './demo-attachment'
+
+test.beforeEach(({ page }) => serveDemoAttachment(page))
 
 test('выдаёт один PDF, показывает реплику на 1200 мс и затем отдельную карточку', async ({ page, isMobile }) => {
   await page.setViewportSize({ width: 320, height: 540 })
@@ -11,7 +14,7 @@ test('выдаёт один PDF, показывает реплику на 1200 �
   const box = page.getByRole('button', { name: texts.finale.openGiftLabel })
   const card = page.getByRole('dialog')
   const certificate = page.getByRole('button', { name: texts.finale.openCertificate })
-  const download = page.getByRole('link', { name: texts.finale.download, exact: true })
+  const download = demoAttachment(page)
   const confirm = page.getByRole('button', { name: texts.ui.confirm, exact: true })
   const close = page.getByRole('button', { name: texts.ui.close, exact: true })
   const preview = card.getByRole('img', { name: texts.ui.demoPreview })
@@ -23,7 +26,8 @@ test('выдаёт один PDF, показывает реплику на 1200 �
   await expect(box).not.toHaveClass(/roof-box-open/)
   await expect(page.locator('.roof-snow i').first()).toHaveCSS('animation-name', 'none')
   expect(await box.evaluate(node => getComputedStyle(node, '::after').animationName)).toBe('none')
-  expect(await box.locator('span').evaluate(node => getComputedStyle(node, '::after').animationName)).toBe('none')
+  await expect(box.locator('.roof-box-art')).toBeVisible()
+  expect(await box.locator('.roof-box-art').evaluate(node => getComputedStyle(node, '::after').animationName)).toBe('none')
   await page.reload()
   await box.press('Enter')
   await expect(card.getByRole('heading', { name: texts.finale.title })).toBeVisible()
@@ -72,9 +76,9 @@ test('выдаёт один PDF, показывает реплику на 1200 �
   page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations.push(frame.url()) })
   page.context().on('page', popup => popups.push(popup.url()))
   const link = await download.getAttribute('href')
-  expect(new URL(link!, gameUrl).origin).toBe(new URL(gameUrl).origin)
-  expect(link).toMatch(/\/demo-certificate[^/]*\.pdf$/)
-  expect(await download.getAttribute('target')).toBeNull()
+  expect(new URL(link!, gameUrl).pathname).toBe('/v1/demo/certificate')
+  await expect(download).toHaveAttribute('target', 'room27-certificate-download')
+  await expect(page.locator('iframe[name=room27-certificate-download]')).toHaveAttribute('sandbox', 'allow-downloads')
   const original = await readFile('app/assets/demo-certificate.pdf')
   const downloadPdf = async () => {
     await download.scrollIntoViewIfNeeded()
@@ -183,7 +187,7 @@ test('ошибка подготовки PDF сохраняет право ска
   await page.goto('./')
   await page.getByRole('button', { name: texts.finale.openCertificate }).click()
   const dialog = page.getByRole('dialog')
-  const download = dialog.getByRole('link', { name: texts.finale.download, exact: true })
+  const download = demoAttachment(dialog)
   const confirm = dialog.getByRole('button', { name: texts.ui.confirm, exact: true })
   await expect(dialog.getByText(texts.ui.downloadRetry)).toBeVisible()
   await expect(confirm).toHaveCount(0)
@@ -203,6 +207,7 @@ test('системное меню получает подготовленный 
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.addInitScript(() => {
     localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'reveal', giftOpened: true, certificateOpen: true }))
+    Object.defineProperty(navigator, 'userAgent', { value: 'iPhone Telegram' })
     let attempts = 0
     navigator.canShare = ({ files } = {}) => files?.[0]?.type === 'application/pdf'
     navigator.share = async ({ files } = {}) => {
@@ -214,18 +219,36 @@ test('системное меню получает подготовленный 
   })
   await page.goto('./')
   const gameUrl = page.url()
-  const save = page.getByRole('button', { name: 'Сохранить через меню' })
+  const save = page.getByRole('button', { name: texts.finale.download, exact: true })
   const confirm = page.getByRole('button', { name: texts.ui.confirm })
   await save.click()
   const original = await readFile('app/assets/demo-certificate.pdf')
   await expect(page.locator('html')).toHaveAttribute('data-shared-file', `ROOM27-DEMO.pdf:${original.length}`)
   await expect(page.locator('html')).toHaveAttribute('data-share-gesture', 'true')
   await expect(confirm).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Скачать PDF' })).toBeVisible()
   await save.click()
   await expect(confirm).toBeEnabled()
   await expect(save).toBeEnabled()
   await expect(page).toHaveURL(gameUrl)
   expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBeNull()
+})
+
+test('запасной способ оставляет адрес для ручного сохранения при отказе буфера обмена', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'reveal', giftOpened: true, certificateOpen: true }))
+    Object.defineProperty(navigator, 'userAgent', { value: 'iPhone Telegram' })
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText: () => Promise.reject(new DOMException('Unavailable', 'NotAllowedError')),
+    } })
+  })
+  await page.goto('./')
+  const gameUrl = page.url()
+  await page.getByRole('button', { name: 'Скопировать адрес PDF' }).click()
+  await expect(page.getByLabel('Открой этот адрес вручную в Safari и сохрани PDF в «Файлы».')).toHaveValue(/\/v1\/demo\/certificate$/)
+  await expect(page.getByRole('button', { name: texts.ui.confirm })).toBeEnabled()
+  expect(page.context().pages()).toHaveLength(1)
+  await expect(page).toHaveURL(gameUrl)
 })
 
 test('при появлении коробки ореол усиливается, блик проходит один раз и коробка остаётся доступной', async ({ page }) => {
@@ -236,8 +259,9 @@ test('при появлении коробки ореол усиливается
   })
   await page.goto('./')
   const box = page.getByRole('button', { name: texts.finale.openGiftLabel })
+  await expect(box.locator('.roof-box-art')).toBeVisible()
   const effect = await box.evaluate(node => {
-    const sprite = node.querySelector('span')!
+    const sprite = node.querySelector('.roof-box-art')!
     const find = (name: string) => node.getAnimations({ subtree: true })
       .find((animation): animation is CSSAnimation => animation instanceof CSSAnimation && animation.animationName === name)!
     const halo = find('box-arrival')
@@ -308,7 +332,7 @@ test('тестовый сброс позволяет снова подтверд
   await page.reload()
   await certificate.click()
   await expect(dialog.getByText(texts.finale.completion)).toHaveCount(0)
-  await expect(dialog.getByRole('link', { name: texts.finale.download })).toBeEnabled()
+  await expect(demoAttachment(dialog)).toBeEnabled()
   await dialog.getByRole('button', { name: texts.ui.confirm }).click()
   await expect(page.getByRole('dialog', { name: texts.finale.completion, exact: true })).toBeVisible()
   expect(await page.evaluate(key => localStorage.getItem(key), activationKey)).toBe('1')

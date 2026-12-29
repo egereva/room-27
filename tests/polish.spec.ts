@@ -32,7 +32,7 @@ test('сбрасывает неверный ручной повтор, изол�
     if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ version: 4, step: 'bells' }))
   }, progressKey)
   await page.goto('./')
-  const show = page.getByRole('button', { name: 'Показать мелодию', exact: true })
+  const show = page.getByRole('button', { name: texts.ui.show, exact: true })
   const repeat = page.getByRole('button', { name: 'Показать ещё раз', exact: true })
   const send = async (ids: number[]) => {
     for (const id of ids) await hit(page, id).dispatchEvent('click')
@@ -64,7 +64,7 @@ test('сбрасывает неверный ручной повтор, изол�
   await send([3, 3])
   await expect(progress(page)).toHaveCount(2)
 
-  await page.getByRole('button', { name: 'Медленный показ' }).click()
+  await page.getByRole('button', { name: texts.ui.slow, exact: true }).click()
   await repeat.click()
   await expect(progress(page)).toHaveCount(0)
   await send(sequence)

@@ -5,6 +5,11 @@ workers_dev = true
 preview_urls = false
 keep_vars = true
 
+[[rules]]
+type = "Data"
+globs = ["**/*.pdf"]
+fallthrough = true
+
 [observability]
 enabled = false
 

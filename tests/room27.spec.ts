@@ -4,6 +4,9 @@ import { ASSIST_DELAY_MS } from '../app/game/assistClock'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page, TestInfo } from '@playwright/test'
+import { demoAttachment, serveDemoAttachment } from './demo-attachment'
+
+test.beforeEach(({ page }) => serveDemoAttachment(page))
 
 const door = (page: Page) => page.getByRole('button', { name: 'Входная дверь' })
 const cat = (page: Page) => page.getByRole('button', { name: 'Рыжий кот' })
@@ -167,7 +170,10 @@ test('проходит весь маршрут, восстанавливает �
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => {
-    if (message.type() === 'error') errors.push(message.text())
+    const text = message.text()
+    // The sandbox also blocks Playwright's clock injection in the empty download frame.
+    const blockedClock = text === "Blocked script execution in 'about:blank' because the document's frame is sandboxed and the 'allow-scripts' permission is not set."
+    if (message.type() === 'error' && !blockedClock) errors.push(text)
   })
   await page.goto('./')
   await expect(page.getByRole('heading', { name: 'ROOM 27' })).toBeVisible()
@@ -423,7 +429,7 @@ test('проходит весь маршрут, восстанавливает �
   await expect(page.locator('.bell-challenge')).toContainText(texts.bells.eyebrow)
   await expect(page.locator('.bell-challenge')).toContainText(texts.bells.instruction)
   await screenshot(page, info, 'bells')
-  await button(page, 'Показать мелодию').click()
+  await button(page, texts.ui.show).click()
   await expect(button(page, 'Показать ещё раз')).toBeEnabled({ timeout: 8000 })
   await position(page, 1).click()
   await expect(page.locator('.bell-status')).toContainText('Не совпало')
@@ -432,7 +438,7 @@ test('проходит весь маршрут, восстанавливает �
   await page.reload()
   await expect(page.locator('.bell-progress .done')).toHaveCount(2)
   for (const id of bellOrder.slice(2)) await position(page, id).click()
-  const certificateLink = page.getByRole('link', { name: texts.finale.download, exact: true })
+  const certificateLink = demoAttachment(page)
   await expect(certificateLink).toHaveCount(0)
   await expect(button(page, 'Открыть подарок')).toBeEnabled()
   await expect(page.locator('[data-scene=reveal] .scene-cat img')).toHaveCount(1)
@@ -472,7 +478,7 @@ test('возвращает демо-сертификат после нового
   await expect(page.getByText('Сертификат уже активирован.')).toHaveCount(0)
   await button(page, texts.finale.openCertificate).click()
   await expect(dialog(page).getByText(texts.finale.completion)).toHaveCount(0)
-  const certificateLink = page.getByRole('link', { name: texts.finale.download, exact: true })
+  const certificateLink = demoAttachment(page)
   const firstDownload = page.waitForEvent('download')
   await certificateLink.click()
   expect((await firstDownload).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
@@ -523,7 +529,7 @@ test('возвращает демо-сертификат после нового
   await button(page, 'Ну тук-тук что ли').click()
   await button(page, 'А ну подвиньтесь').click()
   await expect(page.getByRole('heading', { name: texts.bells.title })).toBeVisible()
-  await button(page, 'Показать мелодию').click()
+  await button(page, texts.ui.show).click()
   await expect(button(page, 'Показать ещё раз')).toBeEnabled({ timeout: 8000 })
   await finishBells(page)
   await button(page, texts.finale.openCertificate).click()
