@@ -14,8 +14,8 @@ type Track = 'ambience' | 'reveal'
 
 export const revealBeatSeconds = 0.65
 const loopCrossfadeSeconds = 0.18
-const volume: Record<Track, number> = { ambience: 0.05, reveal: 0.55 }
-const quietAmbienceVolume = 0.01
+const volume: Record<Track, number> = { ambience: 0.03, reveal: 0.55 }
+const quietAmbienceVolume = 0.005
 const ambienceFadeSeconds = 0.55
 const muteKey = 'room27:audio-muted:v1'
 const silentPulse = 'data:audio/wav;base64,UklGRkQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='

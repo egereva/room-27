@@ -75,8 +75,8 @@ export const texts = {
   },
   bells: {
     eyebrow: 'Пошумим?',
-    title: 'Это никогда не закончится',
-    instruction: 'А ну-ка повтори',
+    title: 'А ну-ка повтори',
+    instruction: 'Это никогда не закончится',
   },
   finale: {
     cat: 'И хватило же терпения:)',
@@ -93,8 +93,8 @@ export const texts = {
     zoomIn: 'Увеличить сертификат',
     zoomOut: 'Уменьшить сертификат',
     download: 'Хватаю!',
-    confirmed: 'Славно.',
-    completion: 'Подарок нашёл своего адресата.',
+    confirmed: 'Славно.)',
+    completion: 'Этот подарок нашёл своего адресата:)',
     replay: 'Сброс к началу',
   },
   ui: {

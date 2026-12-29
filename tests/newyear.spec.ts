@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { texts } from '../app/data/texts'
 
-test('выдаёт один PDF, показывает «Славно.» на 1200 мс и затем отдельную карточку', async ({ page, isMobile }) => {
+test('выдаёт один PDF, показывает реплику на 1200 мс и затем отдельную карточку', async ({ page, isMobile }) => {
   await page.setViewportSize({ width: 320, height: 540 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('./')
@@ -35,6 +35,8 @@ test('выдаёт один PDF, показывает «Славно.» на 120
   await expect(card.getByRole('button', { name: texts.finale.replay })).toBeVisible()
 
   await page.reload()
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
+  await certificate.scrollIntoViewIfNeeded()
   if (isMobile) await certificate.tap()
   else await certificate.click()
   await expect(card.getByRole('heading', { name: texts.finale.certificateTitle })).toBeVisible()
@@ -43,6 +45,9 @@ test('выдаёт один PDF, показывает «Славно.» на 120
   await expect(acknowledgement).toHaveCount(0)
   await expect(confirm).toHaveCount(0)
   await expect(preview).toBeVisible()
+  await page.reload()
+  await expect(preview).toBeVisible()
+  await expect(confirm).toHaveCount(0)
   await expect.poll(() => preview.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(1800)
   const previewSize = (await preview.boundingBox())!
   expect(previewSize.width / previewSize.height).toBeCloseTo(1.5)
@@ -61,34 +66,58 @@ test('выдаёт один PDF, показывает «Славно.» на 120
   await certificate.click()
   await expect(download).toBeEnabled()
 
-  const files: string[] = []
-  page.on('download', file => files.push(file.suggestedFilename()))
-  const received = page.waitForEvent('download')
-  await download.evaluate(element => {
-    const link = element as HTMLAnchorElement
-    link.addEventListener('click', () => queueMicrotask(() => link.click()), { once: true })
-  })
-  await download.click()
-  const pdf = await readFile(await (await received).path())
-  expect(pdf.equals(await readFile('app/assets/demo-certificate.pdf'))).toBe(true)
+  const gameUrl = page.url()
+  const navigations: string[] = []
+  const popups: string[] = []
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations.push(frame.url()) })
+  page.context().on('page', popup => popups.push(popup.url()))
+  const link = await download.getAttribute('href')
+  expect(new URL(link!, gameUrl).origin).toBe(new URL(gameUrl).origin)
+  expect(link).toMatch(/\/demo-certificate[^/]*\.pdf$/)
+  expect(await download.getAttribute('target')).toBeNull()
+  const original = await readFile('app/assets/demo-certificate.pdf')
+  const downloadPdf = async () => {
+    await download.scrollIntoViewIfNeeded()
+    const received = page.waitForEvent('download')
+    if (isMobile) await download.tap()
+    else await download.click()
+    const file = await received
+    expect(file.suggestedFilename()).toBe('ROOM27-DEMO.pdf')
+    expect((await readFile(await file.path())).equals(original)).toBe(true)
+    await expect(page).toHaveURL(gameUrl)
+    expect(popups).toEqual([])
+    expect(navigations).toEqual([])
+  }
+  await downloadPdf()
   await expect(acknowledgement).toHaveCount(0)
   await expect(completion).toHaveCount(0)
   await expect(preview).toHaveCount(0)
-  await expect(download).toHaveCount(0)
+  await expect(download).toBeEnabled()
   await expect(card.getByText(texts.finale.urgency)).toHaveCount(0)
   await expect(card.getByText('2027', { exact: true })).toHaveCount(0)
   await expect(confirm).toBeEnabled()
   await expect(confirm).toHaveAccessibleName('Я скачала')
-  expect(files).toEqual(['ROOM27-DEMO.pdf'])
+  expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBeNull()
+
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    window.dispatchEvent(new Event('pagehide'))
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+    window.dispatchEvent(new Event('pageshow'))
+    window.dispatchEvent(new Event('focus'))
+  })
+  await expect(confirm).toBeEnabled()
   expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBeNull()
 
   await page.reload()
-  await certificate.click()
+  navigations.length = 0
   await expect(completion).toHaveCount(0)
   await expect(acknowledgement).toHaveCount(0)
   await expect(preview).toHaveCount(0)
-  await expect(download).toHaveCount(0)
+  await expect(download).toBeEnabled()
   await expect(confirm).toBeEnabled()
+  await downloadPdf()
   const epoch = Date.UTC(2027, 0, 1)
   await page.clock.install({ time: epoch })
   await page.clock.pauseAt(epoch + 1000)
@@ -97,6 +126,8 @@ test('выдаёт один PDF, показывает «Славно.» на 120
   await expect(acknowledgementCard).toBeVisible()
   await expect(acknowledgementCard.locator('p')).toHaveText([texts.finale.confirmed])
   await expect(completion).toHaveCount(0)
+  await page.reload()
+  await expect(acknowledgementCard).toBeVisible()
   await page.clock.runFor(1199)
   await expect(acknowledgementCard).toBeVisible()
   await expect(finalCard).toHaveCount(0)
@@ -122,6 +153,8 @@ test('выдаёт один PDF, показывает «Славно.» на 120
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
   }
   expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBe('1')
+  await page.reload()
+  await expect(finalCard).toBeVisible()
   await close.click()
   await expect(finalCard).toHaveCount(0)
   await expect(box).toBeFocused()
@@ -131,7 +164,6 @@ test('выдаёт один PDF, показывает «Славно.» на 120
   await expect(preview).toHaveCount(0)
   await expect(download).toHaveCount(0)
   await expect(confirm).toHaveCount(0)
-  expect(files).toEqual(['ROOM27-DEMO.pdf'])
   expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBe('1')
 })
 
@@ -157,12 +189,42 @@ test('ошибка подготовки PDF сохраняет право ска
   await expect(confirm).toHaveCount(0)
   await expect(download).toBeEnabled()
   await download.click()
-  await expect(download).toHaveAttribute('href', /^blob:/)
+  await expect(download).toBeEnabled()
+  await expect(dialog.getByText(texts.ui.downloadRetry)).toHaveCount(0)
   const issued = page.waitForEvent('download')
   await download.click()
   expect((await issued).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
   await expect(confirm).toBeEnabled()
   await expect(dialog.getByText(texts.finale.confirmed)).toHaveCount(0)
+  expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBeNull()
+})
+
+test('системное меню получает подготовленный PDF и позволяет повторить попытку после отмены', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript(() => {
+    localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'reveal', giftOpened: true, certificateOpen: true }))
+    let attempts = 0
+    navigator.canShare = ({ files } = {}) => files?.[0]?.type === 'application/pdf'
+    navigator.share = async ({ files } = {}) => {
+      const file = files?.[0]
+      document.documentElement.dataset.sharedFile = `${file?.name}:${file?.size}`
+      document.documentElement.dataset.shareGesture = String(navigator.userActivation.isActive)
+      if (++attempts === 1) throw new DOMException('Canceled', 'AbortError')
+    }
+  })
+  await page.goto('./')
+  const gameUrl = page.url()
+  const save = page.getByRole('button', { name: 'Сохранить через меню' })
+  const confirm = page.getByRole('button', { name: texts.ui.confirm })
+  await save.click()
+  const original = await readFile('app/assets/demo-certificate.pdf')
+  await expect(page.locator('html')).toHaveAttribute('data-shared-file', `ROOM27-DEMO.pdf:${original.length}`)
+  await expect(page.locator('html')).toHaveAttribute('data-share-gesture', 'true')
+  await expect(confirm).toHaveCount(0)
+  await save.click()
+  await expect(confirm).toBeEnabled()
+  await expect(save).toBeEnabled()
+  await expect(page).toHaveURL(gameUrl)
   expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBeNull()
 })
 
@@ -246,7 +308,7 @@ test('тестовый сброс позволяет снова подтверд
   await page.reload()
   await certificate.click()
   await expect(dialog.getByText(texts.finale.completion)).toHaveCount(0)
-  await expect(dialog.getByRole('link', { name: texts.finale.download })).toHaveCount(0)
+  await expect(dialog.getByRole('link', { name: texts.finale.download })).toBeEnabled()
   await dialog.getByRole('button', { name: texts.ui.confirm }).click()
   await expect(page.getByRole('dialog', { name: texts.finale.completion, exact: true })).toBeVisible()
   expect(await page.evaluate(key => localStorage.getItem(key), activationKey)).toBe('1')

@@ -5,6 +5,7 @@ import type { PlateShares } from './plate'
 import type { FragmentId } from './scenes'
 
 const progressKey = 'room27:progress:v1'
+const playthroughIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 export const steps = ['intro', 'street', 'street-open', 'reception', 'reception-awake', 'key', 'corridor', 'corridor-open', 'room', 'atlas', 'note', 'safe', 'safe-open', 'personal', 'pass-open', 'bells', 'reveal'] as const
 export type Step = typeof steps[number]
 const readableCopy = ['intro', 'note', 'gift'] as const
@@ -15,6 +16,7 @@ export const fragmentSteps: Record<FragmentId, Step> = { entry: 'street-open', t
 
 export interface Progress {
   version: 4
+  playthroughId?: string
   reward: FragmentId | null
   step: Step
   order: string[]
@@ -27,12 +29,14 @@ export interface Progress {
   heardPhrase: boolean
   giftOpened: boolean
   downloadStarted: boolean
+  certificateOpen?: boolean
+  certificateAcknowledgementUntil?: number
   readCopy: ReadableCopy[]
   readStory: Partial<Record<StoryCopy, string>>
 }
 
 export function newProgress(): Progress {
-  return { version: 4, reward: null, step: 'intro', order: [], layout: [], rings: [...startingRings], tried: [], starCount: 0, bellCount: 0, heardPhrase: false, giftOpened: false, downloadStarted: false, readCopy: [], readStory: {} }
+  return { version: 4, playthroughId: globalThis.crypto?.randomUUID?.(), reward: null, step: 'intro', order: [], layout: [], rings: [...startingRings], tried: [], starCount: 0, bellCount: 0, heardPhrase: false, giftOpened: false, downloadStarted: false, readCopy: [], readStory: {} }
 }
 
 const isTreat = (value: unknown): value is TreatId => treats.some(treat => treat.id === value)
@@ -87,6 +91,7 @@ export function readProgress(): Progress {
       && data.rings.every(value => Number.isInteger(value) && value >= 0 && value <= 3) && data.rings.some(value => value !== 0)
     return {
       ...defaults, step,
+      playthroughId: typeof data.playthroughId === 'string' && playthroughIdPattern.test(data.playthroughId) ? data.playthroughId : defaults.playthroughId,
       reward: version === 4 && data.reward && fragmentSteps[data.reward] === step ? data.reward : null,
       order: currentLayout ? order : [],
       layout: currentLayout && !needsShuffle ? layout : [],
@@ -98,6 +103,8 @@ export function readProgress(): Progress {
       heardPhrase: step === 'bells' && data.heardPhrase === true,
       giftOpened: step === 'reveal' && data.giftOpened === true,
       downloadStarted: step === 'reveal' && data.giftOpened === true && data.downloadStarted === true,
+      certificateOpen: step === 'reveal' && data.giftOpened === true && data.certificateOpen === true,
+      certificateAcknowledgementUntil: Number.isFinite(data.certificateAcknowledgementUntil) ? data.certificateAcknowledgementUntil : undefined,
       readCopy: Array.isArray(data.readCopy) ? readableCopy.filter(id => data.readCopy!.includes(id)) : [],
       readStory: {
         intro: typeof data.readStory?.intro === 'string' ? data.readStory.intro : undefined,

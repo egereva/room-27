@@ -1,0 +1,21 @@
+name = "room27-notify"
+main = "src/index.js"
+compatibility_date = "2026-12-17"
+workers_dev = true
+preview_urls = false
+keep_vars = true
+
+[observability]
+enabled = false
+
+[vars]
+ALLOWED_ORIGIN = "https://egereva.github.io"
+
+[secrets]
+required = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "ROOM27_TEST_TOKEN_SHA256"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "room27-db"
+database_id = "4ae34526-d179-4009-840a-9eb1054e0237"
+migrations_dir = "migrations"

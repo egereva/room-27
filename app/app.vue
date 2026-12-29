@@ -15,7 +15,8 @@ import AssistButton from './components/AssistButton.vue'
 import Typewriter from './components/Typewriter.vue'
 import { useAssistClock } from './game/assistClock'
 import type { AssistPuzzle } from './game/assistClock'
-import { demoCertificateStage, demoClaimKey, demoCode, giftService, prepareDemoCertificate, resetDemoClaim } from './game/gift'
+import { notifyDemoConfirmation, readDemoNotificationToken } from './game/demoNotifications'
+import { demoCertificateName, demoCertificateStage, demoClaimKey, demoCode, giftService, prepareDemoCertificate, resetDemoClaim } from './game/gift'
 import { fragmentSteps, newProgress, readProgress, saveProgress, steps } from './game/progress'
 import type { ReadableCopy, Step, StoryCopy } from './game/progress'
 import { bellPhrase, orders, shuffledOrder, stars, treats } from './game/puzzles'
@@ -46,12 +47,21 @@ const soundButtonLabel = computed(() => audioStatus.value === 'ready' ? texts.ui
 const telegramBrowser = ref(false)
 const openingGift = ref(false)
 const demoMode = giftService.mode === 'demo'
+const notifyUrl = useRuntimeConfig().public.room27NotifyUrl
+let notificationToken: string | undefined
 const certificateStage = computed(() => demoMode
   ? demoCertificateStage(progress.value.downloadStarted, claimed.value)
   : claimed.value ? 'complete' : 'unavailable')
-const downloadUrl = ref<string>()
+const certificateFile = shallowRef<File>()
+const downloadSupported = ref(true)
 const downloadLoading = ref(false)
 const downloadError = ref(false)
+const sharing = ref(false)
+const canShareCertificate = computed(() => {
+  const file = certificateFile.value
+  return !!file && typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] }) === true
+})
+const acknowledgementDuration = 1200
 const panel = ref<Panel | null>(null)
 const awaitingCertificateConfirmation = computed(() => panel.value === 'certificate' && certificateStage.value === 'pending')
 const sceneTitle = ref<HTMLElement>()
@@ -221,7 +231,9 @@ function refreshClaim(event: StorageEvent) {
 }
 
 onMounted(async () => {
+  notificationToken = readDemoNotificationToken()
   progress.value = readProgress()
+  saveProgress(progress.value)
   audioMuted.value = loadAudioMute()
   audioStatus.value = audioMuted.value ? 'muted' : intro.value ? 'idle' : 'retry'
   observeAudioDiagnostics(() => {
@@ -229,6 +241,7 @@ onMounted(async () => {
     if (audioStatus.value === 'ready' && soundNeedsResume() && !document.hidden) audioStatus.value = 'retry'
   })
   telegramBrowser.value = /Telegram/i.test(navigator.userAgent)
+  downloadSupported.value = 'download' in HTMLAnchorElement.prototype
   developer.value = demoMode && new URLSearchParams(location.search).get('dev') === '1'
   claimed.value = await giftService.isClaimed()
   ready.value = true
@@ -236,7 +249,8 @@ onMounted(async () => {
   if (progress.value.step === 'personal' || progress.value.step === 'pass-open') open('personal')
   if (reward.value) open('reward')
   if (progress.value.step === 'reveal') {
-    if (progress.value.giftOpened) open('gift')
+    if (progress.value.certificateOpen) openCertificate()
+    else if (progress.value.giftOpened) open('gift')
     else roofGreeting()
   }
   switch (progress.value.step) {
@@ -264,7 +278,6 @@ onBeforeUnmount(() => {
   audioAttempt++
   clearSceneTimers()
   downloadRequest?.abort()
-  if (downloadUrl.value) URL.revokeObjectURL(downloadUrl.value)
   stopSound()
   stopEffects()
 })
@@ -422,6 +435,7 @@ function open(next: Panel, target?: EventTarget | null) {
 
 async function closeDialog() {
   if (panel.value !== 'certificate') return close()
+  progress.value.certificateOpen = false
   open('gift')
   await nextTick()
   certificateButton.value?.focus()
@@ -436,6 +450,8 @@ async function toggleCertificateZoom() {
 async function close(restoreFocus = true) {
   const returnTo = origin ?? (panel.value === 'gift' || panel.value === 'acknowledgement' || panel.value === 'completion' ? document.querySelector<HTMLElement>('.roof-box') : null)
   clearTimeout(confirmationTimer)
+  if (progress.value.certificateOpen) progress.value.certificateOpen = false
+  if (panel.value === 'acknowledgement') progress.value.certificateAcknowledgementUntil = undefined
   const trayClosed = panel.value === 'tray'
   const acknowledged = panel.value === 'reward' ? progress.value.reward : null
   origin = null
@@ -835,20 +851,26 @@ function openGift(event: MouseEvent) {
 }
 
 function openCertificate() {
-  open(certificateStage.value === 'complete' ? 'completion' : 'certificate')
-  if (certificateStage.value === 'available') void prepareCertificate()
+  progress.value.certificateOpen = true
+  if (certificateStage.value === 'complete') {
+    const remaining = (progress.value.certificateAcknowledgementUntil ?? 0) - Date.now()
+    if (remaining > 0) showAcknowledgement(Math.min(remaining, acknowledgementDuration))
+    else open('completion')
+    return
+  }
+  open('certificate')
+  void prepareCertificate()
 }
 
 async function prepareCertificate() {
-  if (downloadUrl.value || downloadLoading.value) return
+  if (certificateFile.value || downloadLoading.value) return
   downloadLoading.value = true
   downloadError.value = false
   const request = new AbortController()
   downloadRequest = request
   try {
-    const url = await prepareDemoCertificate(certificatePdf, request.signal)
-    if (request.signal.aborted) URL.revokeObjectURL(url)
-    else downloadUrl.value = url
+    const file = await prepareDemoCertificate(certificatePdf, request.signal)
+    if (!request.signal.aborted) certificateFile.value = file
   } catch {
     if (!request.signal.aborted) downloadError.value = true
   } finally {
@@ -858,18 +880,58 @@ async function prepareCertificate() {
 }
 
 function downloadCertificate(event: MouseEvent) {
-  if (working.value || certificateStage.value !== 'available' || !downloadUrl.value) {
+  if (!event.isTrusted || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+    || working.value || sharing.value || certificateStage.value === 'complete') {
     event.preventDefault()
-    if (certificateStage.value === 'available') void prepareCertificate()
     return
   }
+  if (!certificateFile.value) {
+    event.preventDefault()
+    void prepareCertificate()
+    return
+  }
+  feedback.value = ''
+  // Keep the native download on the same trusted click, with the original HTTP URL.
+  markDownloadStarted()
+}
+
+function markDownloadStarted() {
+  if (progress.value.downloadStarted) return
   if (claimed.value) resetActivation()
   progress.value.downloadStarted = true
   void nextTick(() => certificateConfirm.value?.focus())
 }
 
+async function shareCertificate() {
+  const file = certificateFile.value
+  if (!file || !canShareCertificate.value || sharing.value || working.value || certificateStage.value === 'complete') return
+  const run = progress.value
+  sharing.value = true
+  feedback.value = ''
+  try {
+    await navigator.share({ files: [file] })
+    if (progress.value === run) markDownloadStarted()
+  } catch (error) {
+    if (progress.value === run && !(error instanceof DOMException && error.name === 'AbortError')) {
+      feedback.value = texts.ui.downloadRetry
+    }
+  } finally {
+    sharing.value = false
+  }
+}
+
+function showAcknowledgement(duration: number) {
+  open('acknowledgement')
+  confirmationTimer = setTimeout(() => {
+    if (panel.value !== 'acknowledgement') return
+    progress.value.certificateAcknowledgementUntil = undefined
+    open('completion')
+  }, duration)
+}
+
 async function confirmCertificate() {
-  if (working.value || certificateStage.value !== 'pending') return
+  if (working.value || sharing.value || certificateStage.value !== 'pending') return
+  const playthroughId = progress.value.playthroughId
   working.value = true
   feedback.value = ''
   try {
@@ -877,11 +939,12 @@ async function confirmCertificate() {
     claimed.value = await giftService.isClaimed()
     if (!claimed.value) {
       feedback.value = texts.ui.confirmRetry
-    } else if (panel.value === 'certificate') {
-      open('acknowledgement')
-      confirmationTimer = setTimeout(() => {
-        if (panel.value === 'acknowledgement') open('completion')
-      }, 1200)
+    } else {
+      if (panel.value === 'certificate') {
+        progress.value.certificateAcknowledgementUntil = Date.now() + acknowledgementDuration
+        showAcknowledgement(acknowledgementDuration)
+      }
+      if (demoMode) void notifyDemoConfirmation(notifyUrl, notificationToken, playthroughId)
     }
   } catch {
     feedback.value = texts.ui.confirmRetry
@@ -893,6 +956,7 @@ async function confirmCertificate() {
 function resetActivation() {
   resetDemoClaim()
   claimed.value = false
+  if (progress.value.certificateAcknowledgementUntil !== undefined) progress.value.certificateAcknowledgementUntil = undefined
 }
 
 async function restart(resetClaim = false) {
@@ -1105,10 +1169,11 @@ async function restart(resetClaim = false) {
           <p class="gift-urgency">{{ texts.finale.urgency }}</p>
         </template>
         <div class="gift-actions">
-          <a v-show="certificateStage === 'available'" class="primary-button" :href="downloadUrl ?? certificatePdf" download="ROOM27-DEMO.pdf" :aria-disabled="working || downloadLoading" @click="downloadCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></a>
-          <button v-if="certificateStage === 'pending'" ref="certificateConfirm" type="button" class="primary-button certificate-confirm" :disabled="working" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
+          <a v-if="downloadSupported && certificateStage !== 'complete'" :class="certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :href="certificatePdf" :download="demoCertificateName" :aria-disabled="working || sharing || downloadLoading" @click="downloadCertificate" @auxclick.prevent>{{ texts.finale.download }} <span aria-hidden="true">↓</span></a>
+          <button v-if="canShareCertificate && certificateStage !== 'complete'" type="button" class="quiet-button" :disabled="working || sharing" @click="shareCertificate">Сохранить через меню</button>
+          <button v-if="certificateStage === 'pending'" ref="certificateConfirm" type="button" class="primary-button certificate-confirm" :disabled="working || sharing" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
         </div>
-        <p v-if="certificateStage === 'available' && downloadError" class="inline-message" role="status">{{ texts.ui.downloadRetry }}</p>
+        <p v-if="downloadError" class="inline-message" role="status">{{ texts.ui.downloadRetry }}</p>
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
       </template>
       <template v-else-if="panel === 'settings' && developer">
@@ -1125,7 +1190,7 @@ async function restart(resetClaim = false) {
         </div>
       </template>
 
-      <p v-if="panel !== 'personal' && panel !== 'acknowledgement' && panel !== 'completion' && !awaitingCertificateConfirmation && telegramBrowser && audioStarted && audioStatus === 'retry'" class="sound-browser-hint">{{ texts.ui.soundBrowserHint }}</p>
+      <p v-if="panel !== 'personal' && panel !== 'gift' && panel !== 'certificate' && panel !== 'acknowledgement' && panel !== 'completion' && telegramBrowser && audioStarted && audioStatus === 'retry'" class="sound-browser-hint">{{ texts.ui.soundBrowserHint }}</p>
       <template v-if="['entry', 'terminal', 'lock', 'atlas', 'personal'].includes(panel) && !(panel === 'personal' && progress.step === 'pass-open')">
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
         <p v-if="hint" class="inline-message hint-message" role="status">{{ hint }}</p>

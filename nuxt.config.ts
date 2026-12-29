@@ -4,6 +4,9 @@ export default defineNuxtConfig({
   ssr: false,
   devtools: { enabled: false },
   css: ['~/assets/css/game.css'],
+  runtimeConfig: {
+    public: { room27NotifyUrl: 'https://room27-notify.marina-egereva.workers.dev/v1/demo/confirm' },
+  },
   app: {
     head: {
       title: texts.ui.brand,

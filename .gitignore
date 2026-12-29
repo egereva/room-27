@@ -9,6 +9,7 @@ screenshots/
 .env
 .env.*
 !.env.pages
+.dev.vars*
 *.local
 *.pem
 *.key
