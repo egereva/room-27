@@ -20,9 +20,7 @@ export default defineNuxtConfig({
       const { baseURL, head } = nuxt.options.app
       const fontPath = `${baseURL.replace(/\/$/, '')}/fonts`
       head.link ??= []
-      for (const font of ['pt-mono', 'handjet']) {
-        head.link.push({ rel: 'preload', as: 'font', type: 'font/woff2', crossorigin: 'anonymous', href: `${fontPath}/${font}.woff2` })
-      }
+      head.link.push({ rel: 'preload', as: 'font', type: 'font/woff2', crossorigin: 'anonymous', href: `${fontPath}/pt-mono.woff2` })
     },
   ],
 })

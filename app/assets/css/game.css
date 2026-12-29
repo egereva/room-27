@@ -6,14 +6,6 @@
   font-display: optional;
 }
 
-@font-face {
-  font-family: 'Handjet';
-  src: url('/fonts/handjet.woff2') format('woff2');
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: optional;
-}
-
 :root {
   color-scheme: dark;
   --night: #100e18;
@@ -413,6 +405,9 @@ p, h1, h2, ol { margin: 0; }
 .dialog-inner > .secondary-button { margin-top: 12px; }
 .developer-controls { margin-top: 13px; border-top: 1px solid var(--hairline); padding-top: 10px; }
 .developer-controls .quiet-button { margin-left: -.75rem; }
+.audio-diagnostics { display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr); gap: 5px 12px; font: 400 .75rem/1.4 var(--text-font); }
+.audio-diagnostics dt { color: var(--muted); }
+.audio-diagnostics dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
 
 @media (min-width: 760px) {
   .hud { min-height: calc(65px + env(safe-area-inset-top)); }
@@ -845,7 +840,7 @@ p, h1, h2, ol { margin: 0; }
   background: radial-gradient(ellipse at 50% 35%, #4f322f, #241929 68%); animation: fragment-receive .43s ease-out both;
 }
 .reward-symbol { font: 500 2.45rem var(--mono); }
-.reward-digit { font: 600 4.35rem/.97 'Handjet', var(--mono); }
+.reward-digit { font: 400 3.65rem/.97 var(--text-font); }
 .reward-next { margin-top: 12px; }
 .fragment-arrival { animation: inventory-arrive 1.05s ease-out; }
 @keyframes fragment-receive { from { opacity: .4; transform: scale(.96); }  to { opacity: 1; transform: scale(1); } }
@@ -990,28 +985,7 @@ p, h1, h2, ol { margin: 0; }
 .gift-actions { display: flex; flex-direction: column; align-items: center; gap: 5px; text-align: center; }
 .gift-actions a { text-decoration: none; }
 .gift-actions a[aria-disabled='true'] { opacity: .63; cursor: default; }
-.certificate-celebration { margin: 12px auto 0; max-width: 470px; }
-.certificate-celebration-enter { animation: certificate-arrival .45s ease-out both; }
-.certificate-dialog p.certificate-acknowledgement { color: var(--amber-bright); font-size: .88rem; }
-.certificate-dialog p.certificate-completion {
-  position: relative; isolation: isolate; overflow: hidden;
-  scroll-margin-block: 4px;
-  margin: 6px 0 2px; padding: clamp(17px, 4vw, 26px) 20px; border: 1px solid #bf955b9c; border-radius: 8px;
-  background: radial-gradient(ellipse at 50% 0%, #64414e 0%, transparent 72%), linear-gradient(155deg, #34203e, #24152d);
-  color: #ffeac1; font-size: clamp(1.06rem, 4.4vw, 1.45rem); line-height: 1.3;
-  text-wrap: balance; text-shadow: 0 1px 5px #1f1328;
-}
-.certificate-completion::before, .certificate-completion::after { content: ''; position: absolute; inset: 0; z-index: -1; pointer-events: none; }
-.certificate-completion::before {
-  background: radial-gradient(circle at 9% 25%, #f6cc82a8 1px, transparent 2px), radial-gradient(circle at 15% 65%, #efbd645e 1px, transparent 2px),
-    radial-gradient(circle at 90% 29%, #efbd6478 1px, transparent 2px), radial-gradient(circle at 93% 73%, #f6cc8299 1px, transparent 2px);
-}
-.certificate-completion::after {
-  opacity: 0; background: radial-gradient(ellipse at 50% 12%, #f9cc8747, transparent 74%);
-}
-.certificate-celebration-enter .certificate-completion::after { animation: certificate-glow 1.35s ease-out; }
-@keyframes certificate-arrival { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes certificate-glow { 25% { opacity: 1; } 100% { opacity: 0; } }
+.certificate-confirm { margin-top: 8px; }
 .gift-dialog .restart-button { min-height: 44px; border: 0; background: none; text-decoration: underline; text-underline-offset: .2em; }
 
 .completion-dialog {

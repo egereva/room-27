@@ -9,6 +9,19 @@ export const demoClaimKey = 'room27:demo-claimed:v1'
 export const demoCode = '01012000'
 let claimInMemory: boolean | undefined
 
+export function demoCertificateStage(downloadStarted: boolean, confirmed: boolean) {
+  if (!downloadStarted) return 'available'
+  return confirmed ? 'complete' : 'pending'
+}
+
+export async function prepareDemoCertificate(url: string, signal: AbortSignal) {
+  const response = await fetch(url, { signal })
+  if (!response.ok) throw new Error(`Certificate request failed: ${response.status}`)
+  const file = await response.blob()
+  if (await file.slice(0, 5).text() !== '%PDF-') throw new Error('Invalid certificate PDF')
+  return URL.createObjectURL(file)
+}
+
 async function isClaimed() {
   if (claimInMemory !== undefined) return claimInMemory
   try {

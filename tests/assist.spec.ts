@@ -15,6 +15,7 @@ async function start(page: Page, step: string, heardPhrase = false) {
   await page.clock.pauseAt(epoch + 1000)
   await page.goto('./?dev=1')
   await page.evaluate(({ key, step, heardPhrase }) => {
+    localStorage.setItem('room27:audio-muted:v1', '1')
     localStorage.setItem(key, JSON.stringify({ version: 4, step, heardPhrase, readCopy: ['intro'] }))
   }, { key: progressKey, step, heardPhrase })
   await page.reload()

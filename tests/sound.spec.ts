@@ -379,3 +379,66 @@ test('разблокирует звук в нажатии, повторяет з
   await expect.poll(async () => (await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
   expect(await musicLevels()).toEqual([.01])
 })
+
+test('при отказе звука не начинает показ и сохраняет выбранную игру без звука', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('room27:progress:v1')) {
+      localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'bells' }))
+    }
+    Object.defineProperty(navigator, 'userAgent', { value: 'iPhone Telegram' })
+    Object.defineProperty(AudioContext.prototype, 'state', { get: () => 'suspended' })
+    AudioContext.prototype.resume = () => Promise.reject(new DOMException('Gesture required', 'NotAllowedError'))
+    HTMLMediaElement.prototype.play = () => {
+      document.documentElement.dataset.mediaGesture = String(navigator.userActivation?.isActive)
+      return Promise.reject(new DOMException('Media blocked', 'NotAllowedError'))
+    }
+  })
+  await page.goto('./?dev=1')
+  const bells = page.locator('.bell-challenge')
+  await page.getByRole('button', { name: texts.ui.show }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-media-gesture', 'true')
+  await expect(bells).toHaveAttribute('data-phase', 'idle')
+  await expect(bells.getByText(texts.ui.bellSoundBlocked)).toBeVisible()
+  await expect(page.locator('.hud .sound-button')).toHaveAttribute('data-audio', 'retry')
+  await expect(page.getByText('AudioContext', { exact: true })).toHaveCount(0)
+  await page.getByRole('button', { name: texts.ui.settings }).click()
+  const diagnostics = page.locator('.audio-diagnostics')
+  await expect(diagnostics).toContainText('AudioContext.resume: NotAllowedError')
+  await expect(diagnostics).toContainText('HTMLAudioElement.play: NotAllowedError')
+  await page.getByRole('button', { name: texts.ui.close }).click()
+  await page.getByRole('button', { name: texts.ui.bellWithoutSound }).click()
+  await expect(bells).toHaveAttribute('data-phase', 'showing')
+  await page.reload()
+  await expect(page.locator('.hud .sound-button')).toHaveAttribute('data-audio', 'muted')
+  await page.getByRole('button', { name: texts.ui.show }).click()
+  await expect(bells).toHaveAttribute('data-phase', 'showing')
+  expect(await page.locator('html').getAttribute('data-media-gesture')).toBeNull()
+})
+
+test('считает неподвижные аудиочасы с running ошибкой и позволяет пересоздать контекст', async ({ page }) => {
+  await observeAudio(page)
+  await page.addInitScript(() => {
+    const time = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, 'currentTime')!.get!
+    const state = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, 'state')!.get!
+    const resume = AudioContext.prototype.resume
+    let frozen: AudioContext | undefined
+    Object.defineProperty(AudioContext.prototype, 'currentTime', {
+      get() { return this === frozen ? 0 : time.call(this) },
+    })
+    Object.defineProperty(AudioContext.prototype, 'state', {
+      get() { return this === frozen ? 'running' : state.call(this) },
+    })
+    AudioContext.prototype.resume = function () {
+      if (!frozen) frozen = this
+      return this === frozen ? Promise.resolve() : resume.call(this)
+    }
+  })
+  await page.goto('./')
+  await page.getByRole('button', { name: texts.intro.start }).click()
+  const sound = page.locator('.hud .sound-button')
+  await expect(sound).toHaveAttribute('data-audio', 'retry')
+  expect(await readStarts(page)).toEqual([])
+  await sound.click()
+  await expect(sound).toHaveAttribute('data-audio', 'ready')
+  await expect.poll(async () => (await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+})

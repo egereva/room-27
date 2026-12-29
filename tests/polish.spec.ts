@@ -27,8 +27,11 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
 
 test('сбрасывает неверный ручной повтор, изолирует показы и открывает финал ровно раз', async ({ page }, info) => {
   await page.clock.install()
+  await page.addInitScript(key => {
+    localStorage.setItem('room27:audio-muted:v1', '1')
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ version: 4, step: 'bells' }))
+  }, progressKey)
   await page.goto('./')
-  await restore(page, 'bells')
   const show = page.getByRole('button', { name: 'Показать мелодию', exact: true })
   const repeat = page.getByRole('button', { name: 'Показать ещё раз', exact: true })
   const send = async (ids: number[]) => {

@@ -15,7 +15,7 @@ import AssistButton from './components/AssistButton.vue'
 import Typewriter from './components/Typewriter.vue'
 import { useAssistClock } from './game/assistClock'
 import type { AssistPuzzle } from './game/assistClock'
-import { demoClaimKey, demoCode, giftService, resetDemoClaim } from './game/gift'
+import { demoCertificateStage, demoClaimKey, demoCode, giftService, prepareDemoCertificate, resetDemoClaim } from './game/gift'
 import { fragmentSteps, newProgress, readProgress, saveProgress, steps } from './game/progress'
 import type { ReadableCopy, Step, StoryCopy } from './game/progress'
 import { bellPhrase, orders, shuffledOrder, stars, treats } from './game/puzzles'
@@ -24,34 +24,42 @@ import { orderByShare, sharesForOrder } from './game/plate'
 import type { PlateShares } from './game/plate'
 import { containerCode, fragments, scenes } from './game/scenes'
 import type { FragmentId, SceneId, Target } from './game/scenes'
-import { playEffect, playMechanismClick, playSound, resumeSound, revealBeatSeconds, setAmbienceQuiet, soundNeedsResume, stopEffects, stopSound, suspendSound, unlockSound, warmEffects } from './game/sound'
+import { getAudioDiagnostics, loadAudioMute, observeAudioDiagnostics, playEffect, playMechanismClick, playSound, resumeSound, revealBeatSeconds, setAmbienceQuiet, setAudioMute, soundNeedsResume, stopEffects, stopSound, suspendSound, unlockSound, warmEffects } from './game/sound'
 import type { Effect } from './game/sound'
 import openSafeArt from '../ROOM27-playtest-upgrade/assets/open-safe.png?url'
 import trayArt from '../ROOM27-final-upgrade/assets/treat-tray.png?url'
 import certificatePreview from './assets/demo-certificate.png?url'
 import certificatePdf from './assets/demo-certificate.pdf?url'
 
-type Panel = OrderKind | 'reward' | 'lock' | 'tray' | 'atlas' | 'papers' | 'container' | 'open-safe' | 'personal' | 'fragments' | 'settings' | 'gift' | 'certificate' | 'completion'
+type Panel = OrderKind | 'reward' | 'lock' | 'tray' | 'atlas' | 'papers' | 'container' | 'open-safe' | 'personal' | 'fragments' | 'settings' | 'gift' | 'certificate' | 'acknowledgement' | 'completion'
 
 const progress = ref(newProgress())
 const ready = ref(false)
 const claimed = ref(false)
 const developer = ref(false)
 const audioStarted = ref(false)
-const audioStatus = ref<'idle' | 'starting' | 'ready' | 'retry'>('idle')
+const audioMuted = ref(false)
+const audioStatus = ref<'idle' | 'starting' | 'ready' | 'retry' | 'muted'>('idle')
+const audioDiagnostics = ref(getAudioDiagnostics())
+const soundButtonLabel = computed(() => audioStatus.value === 'ready' ? texts.ui.soundMute
+  : audioStatus.value === 'starting' ? texts.ui.soundStarting : texts.ui.soundRetry)
 const telegramBrowser = ref(false)
 const openingGift = ref(false)
 const demoMode = giftService.mode === 'demo'
-const certificateTaken = computed(() => demoMode ? progress.value.downloadStarted && !claimed.value : claimed.value)
-const downloadCooldown = ref(false)
+const certificateStage = computed(() => demoMode
+  ? demoCertificateStage(progress.value.downloadStarted, claimed.value)
+  : claimed.value ? 'complete' : 'unavailable')
+const downloadUrl = ref<string>()
+const downloadLoading = ref(false)
+const downloadError = ref(false)
 const panel = ref<Panel | null>(null)
+const awaitingCertificateConfirmation = computed(() => panel.value === 'certificate' && certificateStage.value === 'pending')
 const sceneTitle = ref<HTMLElement>()
 const startButton = ref<HTMLButtonElement>()
 const certificateButton = ref<HTMLButtonElement>()
 const certificateZoom = ref(false)
-const certificateCelebration = ref(false)
 const certificateViewport = ref<HTMLElement>()
-const certificateCompletion = ref<HTMLElement>()
+const certificateConfirm = ref<HTMLButtonElement>()
 const feedback = ref('')
 const hint = ref('')
 const hintLevel = ref(0)
@@ -80,6 +88,7 @@ const roomPose = computed(() => feedPhase.value === 'closing' ? 'hungry' : feedP
 const roomWave = ref(false)
 let origin: HTMLElement | null = null
 let audioAttempt = 0
+let audioActivation: Promise<boolean> | undefined
 let revealSoundPending = false
 let noticeTimer: ReturnType<typeof setTimeout> | undefined
 let moveTimer: ReturnType<typeof setTimeout> | undefined
@@ -91,7 +100,8 @@ let wakeTimer: ReturnType<typeof setTimeout> | undefined
 let inventoryTimer: ReturnType<typeof setTimeout> | undefined
 let feedFrame = 0
 let giftTimer: ReturnType<typeof setTimeout> | undefined
-let downloadTimer: ReturnType<typeof setTimeout> | undefined
+let downloadRequest: AbortController | undefined
+let confirmationTimer: ReturnType<typeof setTimeout> | undefined
 let feedTimer: ReturnType<typeof setTimeout> | undefined
 
 const sceneOrder: Record<Step, SceneId> = {
@@ -192,7 +202,8 @@ const panelTitles: Record<Panel, string> = {
   entry: texts.street.puzzle.title, terminal: texts.reception.puzzle.title, reward: '', lock: texts.corridor.ringLock.title,
   tray: texts.ui.tray, atlas: texts.room.atlas.title, papers: texts.room.note.title, container: texts.room.safe.title,
   'open-safe': texts.room.safe.openedTitle, personal: texts.room.personalLock.title, fragments: texts.ui.fragments,
-  settings: texts.ui.settings, gift: texts.finale.title, certificate: texts.finale.certificateTitle, completion: texts.finale.completion,
+  settings: texts.ui.settings, gift: texts.finale.title, certificate: texts.finale.certificateTitle,
+  acknowledgement: texts.finale.confirmed, completion: texts.finale.completion,
 }
 const snow = Array.from({ length: 22 }, (_, index) => ({
   left: `${(index * 47 + 13) % 103}%`, '--fall-time': `${10 + index % 8}s`, '--fall-delay': `${-index * 1.57}s`,
@@ -211,7 +222,12 @@ function refreshClaim(event: StorageEvent) {
 
 onMounted(async () => {
   progress.value = readProgress()
-  audioStatus.value = intro.value ? 'idle' : 'retry'
+  audioMuted.value = loadAudioMute()
+  audioStatus.value = audioMuted.value ? 'muted' : intro.value ? 'idle' : 'retry'
+  observeAudioDiagnostics(() => {
+    audioDiagnostics.value = getAudioDiagnostics()
+    if (audioStatus.value === 'ready' && soundNeedsResume() && !document.hidden) audioStatus.value = 'retry'
+  })
   telegramBrowser.value = /Telegram/i.test(navigator.userAgent)
   developer.value = demoMode && new URLSearchParams(location.search).get('dev') === '1'
   claimed.value = await giftService.isClaimed()
@@ -235,7 +251,7 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', updateAudioVisibility)
   window.addEventListener('focus', updateAudioVisibility)
   window.addEventListener('pageshow', updateAudioVisibility)
-  window.addEventListener('pagehide', suspendSound)
+  window.addEventListener('pagehide', pauseAudio)
 })
 
 onBeforeUnmount(() => {
@@ -243,57 +259,97 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', updateAudioVisibility)
   window.removeEventListener('focus', updateAudioVisibility)
   window.removeEventListener('pageshow', updateAudioVisibility)
-  window.removeEventListener('pagehide', suspendSound)
+  window.removeEventListener('pagehide', pauseAudio)
+  observeAudioDiagnostics(undefined)
   audioAttempt++
   clearSceneTimers()
+  downloadRequest?.abort()
+  if (downloadUrl.value) URL.revokeObjectURL(downloadUrl.value)
   stopSound()
   stopEffects()
 })
 
 function startAudio(event: Event) {
-  if (!event.isTrusted || intro.value) return
-  if (event.target instanceof Element && event.target.closest('.sound-button')) return
+  if (!event.isTrusted || intro.value || audioMuted.value) return
+  if (event.target instanceof Element && event.target.closest('.sound-button, [data-audio-control]')) return
   if (event.type === 'pointerup' && (event as PointerEvent).pointerType === 'mouse') return
   if (event instanceof KeyboardEvent && (event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.key === 'Escape' || event.key === 'Tab')) return
-  if ((audioStatus.value === 'ready' || audioStatus.value === 'starting') && !soundNeedsResume()) return
-  enableAudio()
+  if (audioActivation || (audioStatus.value === 'ready' && !soundNeedsResume())) return
+  void enableAudio(audioStarted.value && audioStatus.value === 'retry')
 }
 
 function enableAudio(retry = false) {
+  if (audioMuted.value) return Promise.resolve(false)
+  if (audioActivation) return audioActivation
   audioStarted.value = true
   const attempt = ++audioAttempt
   audioStatus.value = 'starting'
   const running = unlockSound(() => {
     if (attempt === audioAttempt) audioStatus.value = 'retry'
   }, retry)
-  warmEffects()
-  finishAudioActivation(running, attempt)
+  return finishAudioActivation(running, attempt)
 }
 
 function finishAudioActivation(running: Promise<boolean>, attempt: number) {
-  void running.then(active => {
-    if (attempt !== audioAttempt || document.hidden) return
+  const activation = running.then(active => {
+    if (attempt !== audioAttempt || document.hidden || audioMuted.value) return false
     if (!active) {
       audioStatus.value = 'retry'
-      return
+      return false
     }
     if (audioStatus.value !== 'retry') audioStatus.value = 'ready'
     playSound('ambience')
+    warmEffects()
+    return true
   })
+  audioActivation = activation
+  void activation.then(() => {
+    if (audioActivation === activation) audioActivation = undefined
+  })
+  return activation
+}
+
+function muteAudio() {
+  audioAttempt++
+  audioActivation = undefined
+  audioStarted.value = false
+  audioMuted.value = true
+  audioStatus.value = 'muted'
+  setAudioMute(true)
+}
+
+function toggleAudio() {
+  if (audioActivation) return
+  if (audioStatus.value === 'ready' && !soundNeedsResume()) return muteAudio()
+  audioMuted.value = false
+  setAudioMute(false)
+  void enableAudio(audioStarted.value)
+}
+
+function pauseAudio() {
+  audioAttempt++
+  audioActivation = undefined
+  if (audioStarted.value) audioStatus.value = 'idle'
+  suspendSound()
 }
 
 function updateAudioVisibility() {
   if (document.hidden) {
-    suspendSound()
-  } else if (audioStarted.value && !intro.value) {
-    if (audioStatus.value !== 'starting' && !soundNeedsResume()) return
+    pauseAudio()
+  } else if (audioStarted.value && !audioMuted.value && !intro.value && !audioActivation) {
+    if (audioStatus.value === 'ready' && !soundNeedsResume()) return
     audioStatus.value = 'starting'
-    finishAudioActivation(resumeSound(), audioAttempt)
+    void finishAudioActivation(resumeSound(), ++audioAttempt)
   }
 }
 
+function prepareBellAudio() {
+  if (audioMuted.value || (audioStatus.value === 'ready' && !soundNeedsResume())) return Promise.resolve(true)
+  return audioActivation ?? enableAudio(audioStarted.value && audioStatus.value === 'retry')
+}
+
 function startGame() {
-  enableAudio()
+  if (!audioMuted.value) void enableAudio()
   resetAssist()
   go('street')
 }
@@ -305,7 +361,7 @@ function roofGreeting() {
 }
 
 function clearSceneTimers() {
-  for (const timer of [noticeTimer, moveTimer, attentionTimer, idleTimer, replyTimer, feedTimer, unlockTimer, wakeTimer, inventoryTimer, giftTimer, downloadTimer]) clearTimeout(timer)
+  for (const timer of [noticeTimer, moveTimer, attentionTimer, idleTimer, replyTimer, feedTimer, unlockTimer, wakeTimer, inventoryTimer, giftTimer, confirmationTimer]) clearTimeout(timer)
   cancelAnimationFrame(feedFrame)
 }
 
@@ -360,7 +416,6 @@ function open(next: Panel, target?: EventTarget | null) {
   hintLevel.value = 0
   input.value = ''
   certificateZoom.value = false
-  if (next === 'certificate') certificateCelebration.value = false
   panel.value = next
   armFridgeLight()
 }
@@ -379,7 +434,8 @@ async function toggleCertificateZoom() {
 }
 
 async function close(restoreFocus = true) {
-  const returnTo = origin ?? (panel.value === 'gift' || panel.value === 'completion' ? document.querySelector<HTMLElement>('.roof-box') : null)
+  const returnTo = origin ?? (panel.value === 'gift' || panel.value === 'acknowledgement' || panel.value === 'completion' ? document.querySelector<HTMLElement>('.roof-box') : null)
+  clearTimeout(confirmationTimer)
   const trayClosed = panel.value === 'tray'
   const acknowledged = panel.value === 'reward' ? progress.value.reward : null
   origin = null
@@ -778,31 +834,55 @@ function openGift(event: MouseEvent) {
   }, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 520)
 }
 
+function openCertificate() {
+  open(certificateStage.value === 'complete' ? 'completion' : 'certificate')
+  if (certificateStage.value === 'available') void prepareCertificate()
+}
+
+async function prepareCertificate() {
+  if (downloadUrl.value || downloadLoading.value) return
+  downloadLoading.value = true
+  downloadError.value = false
+  const request = new AbortController()
+  downloadRequest = request
+  try {
+    const url = await prepareDemoCertificate(certificatePdf, request.signal)
+    if (request.signal.aborted) URL.revokeObjectURL(url)
+    else downloadUrl.value = url
+  } catch {
+    if (!request.signal.aborted) downloadError.value = true
+  } finally {
+    downloadRequest = undefined
+    downloadLoading.value = false
+  }
+}
+
 function downloadCertificate(event: MouseEvent) {
-  if (working.value || downloadCooldown.value || certificateTaken.value) {
+  if (working.value || certificateStage.value !== 'available' || !downloadUrl.value) {
     event.preventDefault()
+    if (certificateStage.value === 'available') void prepareCertificate()
     return
   }
+  if (claimed.value) resetActivation()
   progress.value.downloadStarted = true
-  if (!claimed.value && !certificateCelebration.value) {
-    certificateCelebration.value = true
-    void nextTick(() => {
-      if (certificateTaken.value) certificateCompletion.value?.focus({ preventScroll: true })
-      certificateCompletion.value?.scrollIntoView({ block: 'nearest' })
-    })
-  }
-  downloadCooldown.value = true
-  downloadTimer = setTimeout(() => { downloadCooldown.value = false }, 700)
+  void nextTick(() => certificateConfirm.value?.focus())
 }
 
 async function confirmCertificate() {
-  if (working.value || downloadCooldown.value || claimed.value || !progress.value.downloadStarted) return
+  if (working.value || certificateStage.value !== 'pending') return
   working.value = true
   feedback.value = ''
   try {
     await giftService.confirm()
     claimed.value = await giftService.isClaimed()
-    if (claimed.value && panel.value === 'certificate') open('completion')
+    if (!claimed.value) {
+      feedback.value = texts.ui.confirmRetry
+    } else if (panel.value === 'certificate') {
+      open('acknowledgement')
+      confirmationTimer = setTimeout(() => {
+        if (panel.value === 'acknowledgement') open('completion')
+      }, 1200)
+    }
   } catch {
     feedback.value = texts.ui.confirmRetry
   } finally {
@@ -818,8 +898,9 @@ function resetActivation() {
 async function restart(resetClaim = false) {
   revealSoundPending = false
   audioAttempt++
+  audioActivation = undefined
   audioStarted.value = false
-  audioStatus.value = 'idle'
+  audioStatus.value = audioMuted.value ? 'muted' : 'idle'
   stopSound(true)
   stopEffects()
   clearSceneTimers()
@@ -829,7 +910,6 @@ async function restart(resetClaim = false) {
   revealAnimation.value = false
   feedPhase.value = undefined
   openingGift.value = false
-  downloadCooldown.value = false
   rewardPulse.value = false
   catReply.value = ''
   roomWave.value = false
@@ -842,11 +922,11 @@ async function restart(resetClaim = false) {
 </script>
 
 <template>
-  <div v-if="ready" class="game-shell" :class="[`at-${sceneId}`, { 'is-intro': intro }]" @click.capture="startAudio" @keydown.capture="startAudio">
+  <div v-if="ready" class="game-shell" :class="[`at-${sceneId}`, { 'is-intro': intro }]" @pointerup.capture="startAudio" @click.capture="startAudio" @keydown.capture="startAudio">
     <header class="hud">
       <div class="hud-brand" :aria-label="texts.ui.brand"><span class="brand-mark" aria-hidden="true">✦</span>{{ texts.ui.brandName }} <b>{{ texts.ui.brandNumber }}</b></div>
       <div v-if="!intro || developer" class="hud-controls">
-        <button v-if="!intro" class="hud-button sound-button" type="button" :data-audio="audioStatus" :title="texts.ui.sound" :aria-label="audioStatus === 'retry' ? texts.ui.soundRetry : texts.ui.sound" @click="enableAudio(true)">
+        <button v-if="!intro" class="hud-button sound-button" type="button" :data-audio="audioStatus" :title="soundButtonLabel" :aria-label="soundButtonLabel" :disabled="audioStatus === 'starting'" @click="toggleAudio">
           <span class="sound-icon" aria-hidden="true"><i /><i /><i /></span>
           <span v-if="audioStatus === 'retry'">{{ texts.ui.soundRetry }}</span>
         </button>
@@ -886,8 +966,8 @@ async function restart(resetClaim = false) {
           </div>
           <BellChallenge
             v-else-if="sceneId === 'bells'" :count="progress.bellCount" :heard="progress.heardPhrase"
-            :assist-ready="assistReady('bells')"
-            @attempt="saveBellAttempt" @complete="showReveal"
+            :assist-ready="assistReady('bells')" :prepare-audio="prepareBellAudio"
+            @attempt="saveBellAttempt" @complete="showReveal" @mute="muteAudio"
           />
           <template v-else-if="sceneId !== 'reveal'">
             <button
@@ -927,16 +1007,16 @@ async function restart(resetClaim = false) {
       </template>
     </footer>
 
-    <GameDialog v-if="panel" :key="panel" :class="{ 'tray-dialog': panel === 'tray', 'safe-dialog': panel === 'open-safe', 'pass-dialog': panel === 'personal', 'reward-dialog': panel === 'reward', 'parchment-dialog': panel === 'papers', 'gift-dialog': panel === 'gift' || panel === 'certificate', 'certificate-dialog': panel === 'certificate', 'completion-dialog': panel === 'completion' }" @close="closeDialog">
-      <template v-if="panel === 'completion'">
-        <div class="completion-stars" aria-hidden="true"><i v-for="star in 6" :key="star" /></div>
-        <p id="dialog-title" class="completion-message" tabindex="-1" autofocus>{{ panelTitles.completion }}</p>
+    <GameDialog v-if="panel" :key="panel" :class="{ 'tray-dialog': panel === 'tray', 'safe-dialog': panel === 'open-safe', 'pass-dialog': panel === 'personal', 'reward-dialog': panel === 'reward', 'parchment-dialog': panel === 'papers', 'gift-dialog': panel === 'gift' || panel === 'certificate', 'certificate-dialog': panel === 'certificate', 'completion-dialog': panel === 'acknowledgement' || panel === 'completion' }" @close="closeDialog">
+      <template v-if="panel === 'acknowledgement' || panel === 'completion'">
+        <div v-if="panel === 'completion'" class="completion-stars" aria-hidden="true"><i v-for="star in 6" :key="star" /></div>
+        <p id="dialog-title" class="completion-message" tabindex="-1" autofocus>{{ panelTitles[panel] }}</p>
       </template>
       <template v-else>
-        <button v-if="!intro && audioStatus === 'retry'" class="hud-button sound-button dialog-sound" type="button" :title="texts.ui.soundRetry" :aria-label="texts.ui.soundRetry" @click="enableAudio(true)">
+        <button v-if="!intro && !awaitingCertificateConfirmation && audioStatus === 'retry'" class="hud-button sound-button dialog-sound" type="button" :title="texts.ui.soundRetry" :aria-label="texts.ui.soundRetry" @click="toggleAudio">
           <span class="sound-icon" aria-hidden="true"><i /><i /><i /></span>
         </button>
-        <p class="eyebrow dialog-kicker">{{ panel === 'settings' ? texts.ui.brand : scene.name }}</p>
+        <p v-if="!awaitingCertificateConfirmation" class="eyebrow dialog-kicker">{{ panel === 'settings' ? texts.ui.brand : scene.name }}</p>
         <h2 id="dialog-title" tabindex="-1" autofocus>{{ currentRewardCopy && panel === 'reward' ? currentRewardCopy.title : panelTitles[panel] }}</h2>
       </template>
 
@@ -1005,19 +1085,19 @@ async function restart(resetClaim = false) {
         <img :src="openSafeArt" :alt="texts.ui.openSafeAlt" width="1536" height="1024" draggable="false">
         <button class="hotspot envelope-hotspot hotspot-guide" type="button" :aria-label="texts.ui.envelope" @click="openEnvelope"><span class="hotspot-mark" aria-hidden="true" /></button>
       </div>
-      <LastLock v-else-if="panel === 'personal'" :unlocked="progress.step === 'pass-open'" :checking="working" :demo-mode="demoMode" :demo-fill="demoFill" @pointerup.capture="startAudio" @verify="verifyPass" @continue="go('bells')" @click="mechanismClick" />
+      <LastLock v-else-if="panel === 'personal'" :unlocked="progress.step === 'pass-open'" :checking="working" :demo-mode="demoMode" :demo-fill="demoFill" @verify="verifyPass" @continue="go('bells')" @click="mechanismClick" />
       <template v-else-if="panel === 'gift'">
         <Typewriter class="gift-letter" :blocks="storyBlocks.gift" :read="storyRead('gift')" @finish="markRead('gift')">
           <template #actions="{ done }">
             <div class="gift-actions">
-              <button ref="certificateButton" class="primary-button typing-action" type="button" :disabled="!done" @click="open('certificate')">{{ texts.finale.openCertificate }}</button>
+              <button ref="certificateButton" class="primary-button typing-action" type="button" :disabled="!done" @click="openCertificate">{{ texts.finale.openCertificate }}</button>
               <button type="button" class="restart-button" @click="restart()">{{ texts.finale.replay }}</button>
             </div>
           </template>
         </Typewriter>
       </template>
       <template v-else-if="panel === 'certificate'">
-        <template v-if="!certificateTaken">
+        <template v-if="certificateStage === 'available'">
           <div ref="certificateViewport" class="certificate-viewport" :class="{ 'certificate-zoomed': certificateZoom }" :tabindex="certificateZoom ? 0 : undefined" :aria-label="texts.ui.demoPreview">
             <img :src="certificatePreview" width="1800" height="1200" :alt="texts.ui.demoPreview">
           </div>
@@ -1025,26 +1105,27 @@ async function restart(resetClaim = false) {
           <p class="gift-urgency">{{ texts.finale.urgency }}</p>
         </template>
         <div class="gift-actions">
-          <a v-show="!certificateTaken" class="primary-button" :href="certificatePdf" download="ROOM27-DEMO.pdf" :aria-disabled="working || downloadCooldown" @click="downloadCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></a>
-          <button v-if="progress.downloadStarted && !claimed" type="button" class="quiet-button" :disabled="working || downloadCooldown" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
+          <a v-show="certificateStage === 'available'" class="primary-button" :href="downloadUrl ?? certificatePdf" download="ROOM27-DEMO.pdf" :aria-disabled="working || downloadLoading" @click="downloadCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></a>
+          <button v-if="certificateStage === 'pending'" ref="certificateConfirm" type="button" class="primary-button certificate-confirm" :disabled="working" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
         </div>
-        <div role="status" aria-atomic="true">
-          <div v-if="certificateTaken || certificateCelebration" class="certificate-celebration" :class="{ 'certificate-celebration-enter': certificateCelebration }">
-            <p class="certificate-acknowledgement">{{ texts.finale.confirmed }}</p>
-            <p ref="certificateCompletion" class="certificate-completion" tabindex="-1">{{ texts.finale.completion }}</p>
-          </div>
-        </div>
+        <p v-if="certificateStage === 'available' && downloadError" class="inline-message" role="status">{{ texts.ui.downloadRetry }}</p>
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
       </template>
       <template v-else-if="panel === 'settings' && developer">
         <div class="developer-controls">
           <p>{{ texts.ui.developer }}</p>
+          <dl class="audio-diagnostics">
+            <dt>AudioContext</dt><dd>{{ audioDiagnostics.context }}</dd>
+            <dt>Фоновая дорожка</dt><dd>{{ audioDiagnostics.ambience }}</dd>
+            <dt>Последняя попытка</dt><dd>{{ audioDiagnostics.result }}</dd>
+            <dt>Ошибки</dt><dd>{{ audioDiagnostics.errors.join('\n') || '—' }}</dd>
+          </dl>
           <button class="quiet-button" type="button" :disabled="!claimed" @click="resetActivation">{{ texts.ui.resetActivation }}</button>
           <button class="quiet-button" type="button" @click="restart(true)">{{ texts.ui.reset }}</button>
         </div>
       </template>
 
-      <p v-if="panel !== 'personal' && panel !== 'completion' && telegramBrowser && audioStarted && audioStatus === 'retry'" class="sound-browser-hint">{{ texts.ui.soundBrowserHint }}</p>
+      <p v-if="panel !== 'personal' && panel !== 'acknowledgement' && panel !== 'completion' && !awaitingCertificateConfirmation && telegramBrowser && audioStarted && audioStatus === 'retry'" class="sound-browser-hint">{{ texts.ui.soundBrowserHint }}</p>
       <template v-if="['entry', 'terminal', 'lock', 'atlas', 'personal'].includes(panel) && !(panel === 'personal' && progress.step === 'pass-open')">
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
         <p v-if="hint" class="inline-message hint-message" role="status">{{ hint }}</p>

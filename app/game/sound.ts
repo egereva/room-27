@@ -17,12 +17,20 @@ const loopCrossfadeSeconds = 0.18
 const volume: Record<Track, number> = { ambience: 0.05, reveal: 0.55 }
 const quietAmbienceVolume = 0.01
 const ambienceFadeSeconds = 0.55
+const muteKey = 'room27:audio-muted:v1'
+const silentPulse = 'data:audio/wav;base64,UklGRkQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='
 
 const effectVolume: Record<Effect, number> = { deskBell: .47, doorOpen: .41, doorClose: .37, safeUnlock: .46, catReject: .44, catPurr: .42 }
 
 let context: AudioContext | undefined
 let resumeRequest: Promise<boolean> | undefined
 let reportFailure: (() => void) | undefined
+let muted = false
+let mediaPrimer: HTMLAudioElement | undefined
+let mediaPrimed = false
+let diagnosticListener: (() => void) | undefined
+let lastResult = 'idle'
+const errors: string[] = []
 const buffers: Partial<Record<keyof typeof soundFiles, Promise<AudioBuffer | undefined>>> = {}
 interface Playback {
   source?: AudioBufferSourceNode
@@ -33,6 +41,58 @@ interface Playback {
 const playing: Partial<Record<Track, Playback>> = {}
 let quietAmbience = false
 const effects = new Map<Effect, { source?: AudioBufferSourceNode }>()
+
+export function getAudioDiagnostics() {
+  const loop = playing.ambience
+  return {
+    context: context?.state ?? 'none',
+    ambience: loop?.stopTimer !== undefined ? 'fading' : loop?.source ? 'started' : loop ? 'loading' : 'idle',
+    result: lastResult,
+    errors: [...errors],
+  }
+}
+
+export function observeAudioDiagnostics(listener: (() => void) | undefined) {
+  diagnosticListener = listener
+}
+
+function recordError(stage: string, error: unknown) {
+  const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
+  errors.push(`${stage}: ${detail}`)
+  if (errors.length > 6) errors.shift()
+  diagnosticListener?.()
+}
+
+export function loadAudioMute() {
+  try { muted = localStorage.getItem(muteKey) === '1' } catch { /* Storage is optional. */ }
+  return muted
+}
+
+export function setAudioMute(value: boolean) {
+  muted = value
+  try { localStorage.setItem(muteKey, value ? '1' : '0') } catch { /* Keep the tab preference. */ }
+  if (value) {
+    stopSound()
+    stopEffects()
+    stopBells()
+    suspendSound()
+    lastResult = 'muted'
+    diagnosticListener?.()
+  }
+}
+
+function primeMobileMedia() {
+  const { userAgent, maxTouchPoints } = navigator
+  const appleTouch = /iPhone|iPad|iPod/i.test(userAgent) || (/Macintosh/i.test(userAgent) && maxTouchPoints > 1)
+  if (!appleTouch || mediaPrimed) return
+  try {
+    mediaPrimer ??= new Audio(silentPulse)
+    // The media call and Web Audio resume both run inside the same trusted gesture.
+    void mediaPrimer.play().then(() => { mediaPrimed = true }, error => recordError('HTMLAudioElement.play', error))
+  } catch (error) {
+    recordError('HTMLAudioElement.play', error)
+  }
+}
 
 function blendLoopSeam(buffer: AudioBuffer) {
   const overlap = Math.round(buffer.sampleRate * loopCrossfadeSeconds)
@@ -58,29 +118,35 @@ function loadTrack(audio: AudioContext, track: keyof typeof soundFiles) {
       if (track === 'ambience') blendLoopSeam(buffer)
       return buffer
     })
-    .catch(() => {
+    .catch(error => {
       delete buffers[track]
-      reportFailure?.()
+      recordError(track, error)
+      if (track === 'ambience') reportFailure?.()
       return undefined
     })
 }
 
 export function unlockSound(onFailure: () => void, retry = false) {
+  if (muted) return Promise.resolve(false)
   reportFailure = onFailure
   try {
     if (retry && context) {
       stopSound()
       stopEffects()
       stopBells()
-      if (context.state !== 'closed') void context.close().catch(() => undefined)
+      if (context.state !== 'closed') void context.close().catch(error => recordError('AudioContext.close', error))
       context = undefined
+      resumeRequest = undefined
     }
 
     const Audio = globalThis.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!Audio) return Promise.resolve(false)
+    if (!Audio) throw new Error('AudioContext unavailable')
     const created = !context || context.state === 'closed'
     if (created) context = new Audio()
     const audio = context!
+    if (created) audio.addEventListener('statechange', () => {
+      if (context === audio) diagnosticListener?.()
+    })
     if (created || audio.state !== 'running') {
       // Start a silent buffer inside the gesture, including in WebKit webviews.
       const source = audio.createBufferSource()
@@ -90,33 +156,65 @@ export function unlockSound(onFailure: () => void, retry = false) {
       source.start()
     }
     const running = resumeSound()
-    void loadTrack(audio, 'reveal')
+    primeMobileMedia()
     return running
-  } catch {
+  } catch (error) {
+    lastResult = 'failed'
+    recordError('Audio activation', error)
     return Promise.resolve(false)
   }
 }
 
 export function resumeSound(): Promise<boolean> {
-  const audio = context
-  if (!audio || audio.state === 'closed') return Promise.resolve(false)
-  if (audio.state === 'running') return Promise.resolve(true)
+  const active = context
+  if (muted || !active || active.state === 'closed') return Promise.resolve(false)
+  if (resumeRequest) return resumeRequest
+  const audio: AudioContext = active
 
-  // Some autoplay policies leave resume() pending until another gesture.
-  const resumed = audio.resume().then(() => audio.state === 'running', () => false)
+  lastResult = 'starting'
   const request = new Promise<boolean>(resolve => {
-    const timeout = setTimeout(() => resolve(false), 1200)
-    void resumed.then(running => {
+    let settled = false
+    let probe: ReturnType<typeof setTimeout> | undefined
+    const timeout = setTimeout(() => finish(false, 'Playback never became ready'), 1200)
+    function finish(running: boolean, error?: unknown) {
+      if (settled) return
+      settled = true
       clearTimeout(timeout)
+      clearTimeout(probe)
+      if (context === audio && resumeRequest === request) {
+        lastResult = running ? 'running' : 'failed'
+        if (error) recordError('AudioContext.resume', error)
+        else diagnosticListener?.()
+      }
       resolve(running)
-    })
+    }
+    function checkClock() {
+      const start = audio.currentTime
+      // Some iOS interruptions leave state at "running" while the clock is frozen.
+      function sample() {
+        if (context !== audio || resumeRequest !== request || muted) return finish(false)
+        if (isRunning(audio) && audio.currentTime > start) finish(true)
+        else probe = setTimeout(sample, 60)
+      }
+      if (!settled) probe = setTimeout(sample, 60)
+    }
+    try {
+      void audio.resume().then(checkClock, error => finish(false, error))
+    } catch (error) {
+      queueMicrotask(() => finish(false, error))
+    }
   })
   resumeRequest = request
+  diagnosticListener?.()
+  void request.then(() => {
+    if (resumeRequest === request) resumeRequest = undefined
+  })
   return request
 }
 
 export function suspendSound() {
-  if (context?.state === 'running') void context.suspend().catch(() => undefined)
+  resumeRequest = undefined
+  if (context?.state === 'running') void context.suspend().catch(error => recordError('AudioContext.suspend', error))
 }
 
 export function soundNeedsResume() {
@@ -124,11 +222,11 @@ export function soundNeedsResume() {
 }
 
 function isRunning(audio: AudioContext) {
-  return audio === context && audio.state === 'running'
+  return !muted && audio === context && audio.state === 'running'
 }
 
 function whenRunning(audio: AudioContext) {
-  return isRunning(audio) ? Promise.resolve(true) : resumeRequest ?? Promise.resolve(false)
+  return resumeRequest ?? Promise.resolve(isRunning(audio))
 }
 
 function fadeGain(gain: AudioParam, level: number, now: number, seconds: number) {
@@ -157,6 +255,7 @@ function stopTrack(cue: Track) {
   clearTimeout(request.stopTimer)
   delete playing[cue]
   request.source?.stop()
+  diagnosticListener?.()
 }
 
 export function stopSound(fadeAmbience = false) {
@@ -176,7 +275,7 @@ export function stopSound(fadeAmbience = false) {
 
 export function playSound(cue: Track, offset = 0) {
   const audio = context
-  if (!audio) return
+  if (!audio || muted) return
   const active = playing[cue]
   if (active) {
     if (active.stopTimer !== undefined) {
@@ -189,6 +288,7 @@ export function playSound(cue: Track, offset = 0) {
 
   const request: Playback = {}
   playing[cue] = request
+  diagnosticListener?.()
   if (cue === 'reveal') updateAmbienceLevel(.08)
   const startedAt = performance.now()
 
@@ -196,6 +296,7 @@ export function playSound(cue: Track, offset = 0) {
     if (playing[cue] !== request) return
     delete playing[cue]
     if (cue === 'reveal') updateAmbienceLevel()
+    diagnosticListener?.()
   }
 
   void Promise.all([loadTrack(audio, cue), whenRunning(audio)]).then(([buffer, running]) => {
@@ -228,13 +329,15 @@ export function playSound(cue: Track, offset = 0) {
       source.loopEnd = buffer.duration - loopCrossfadeSeconds
       updateAmbienceLevel(.28)
       source.start()
+      diagnosticListener?.()
     } else {
       gain.connect(audio.destination)
       source.start(0, Math.min(offset + elapsed, revealBeatSeconds))
     }
-  }).catch(() => {
+  }).catch(error => {
     if (playing[cue] === request) {
       finish()
+      recordError(cue, error)
       reportFailure?.()
     }
   })
@@ -250,12 +353,13 @@ export function stopEffects() {
 export function warmEffects() {
   const audio = context
   if (!audio) return
+  void loadTrack(audio, 'reveal')
   for (const effect of Object.keys(effectFiles) as Effect[]) void loadTrack(audio, effect)
 }
 
 export function playEffect(effect: Effect, duration?: number) {
   const audio = context
-  if (!audio || effects.has(effect)) return
+  if (!audio || muted || effects.has(effect)) return
   const request: { source?: AudioBufferSourceNode } = {}
   effects.set(effect, request)
   const requestedAt = performance.now()
@@ -284,9 +388,10 @@ export function playEffect(effect: Effect, duration?: number) {
     if (duration) source.start(0, 0, duration)
     else source.start()
     request.source = source
-  }).catch(() => {
+  }).catch(error => {
     if (effects.get(effect) === request) {
       effects.delete(effect)
+      recordError(effect, error)
       reportFailure?.()
     }
   })

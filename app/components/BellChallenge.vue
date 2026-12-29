@@ -6,8 +6,8 @@ import type { BellId } from '../game/puzzles'
 import { playBellTone, stopBells } from '../game/sound'
 import AssistButton from './AssistButton.vue'
 
-const props = defineProps<{ count: number; heard: boolean; assistReady: boolean }>()
-const emit = defineEmits<{ attempt: [value: { count: number; heard: boolean }]; complete: [] }>()
+const props = defineProps<{ count: number; heard: boolean; assistReady: boolean; prepareAudio: () => Promise<boolean> }>()
+const emit = defineEmits<{ attempt: [value: { count: number; heard: boolean }]; complete: []; mute: [] }>()
 type Phase = 'idle' | 'showing' | 'answer' | 'winning'
 const phase = ref<Phase>(props.heard ? 'answer' : 'idle')
 const matched = ref(props.count)
@@ -16,6 +16,8 @@ const flash = ref(0)
 const slow = ref(false)
 const assist = ref(false)
 const message = ref('')
+const checkingAudio = ref(false)
+const soundBlocked = ref(false)
 const next = computed(() => bellPhrase[matched.value])
 let playbackTimer: ReturnType<typeof setTimeout> | undefined
 let glowTimer: ReturnType<typeof setTimeout> | undefined
@@ -43,8 +45,18 @@ function ring(id: BellId) {
   playBellTone(bell.hz)
 }
 
-function showPhrase() {
-  if (phase.value === 'showing' || phase.value === 'winning') return
+async function showPhrase(visualOnly = false) {
+  if (checkingAudio.value || phase.value === 'showing' || phase.value === 'winning') return
+  const before = generation
+  if (!visualOnly) {
+    checkingAudio.value = true
+    const ready = await props.prepareAudio()
+    checkingAudio.value = false
+    if (before !== generation) return
+    soundBlocked.value = !ready
+    if (!ready) return
+  }
+  soundBlocked.value = false
   clearTimeout(playbackTimer)
   clearTimeout(glowTimer)
   const run = ++generation
@@ -67,6 +79,11 @@ function showPhrase() {
     playbackTimer = setTimeout(() => note(index + 1), 1000 * gap)
   }
   note(0)
+}
+
+function showWithoutSound() {
+  emit('mute')
+  void showPhrase(true)
 }
 
 function choose(id: BellId) {
@@ -115,12 +132,13 @@ onBeforeUnmount(() => {
     <div class="bell-result">
       <div class="bell-progress" aria-hidden="true"><i v-for="(_, index) in bellPhrase" :key="index" :class="{ done: index < matched }" /></div>
       <div class="bell-status" role="status">
-        <p class="bell-message">{{ phase === 'winning' ? texts.ui.bellSuccess : phase === 'showing' ? texts.ui.watch : message }}</p>
+        <p class="bell-message">{{ soundBlocked ? texts.ui.bellSoundBlocked : phase === 'winning' ? texts.ui.bellSuccess : phase === 'showing' ? texts.ui.watch : message }}</p>
         <p class="bell-count">{{ texts.ui.count(matched, bellPhrase.length) }}</p>
       </div>
     </div>
     <div class="bell-actions">
-      <button class="primary-button" type="button" :disabled="phase === 'showing' || phase === 'winning'" @click="showPhrase">{{ phase === 'answer' ? texts.ui.repeat : texts.ui.show }}</button>
+      <button class="primary-button" type="button" :disabled="checkingAudio || phase === 'showing' || phase === 'winning'" @click="showPhrase()">{{ phase === 'answer' ? texts.ui.repeat : texts.ui.show }}</button>
+      <button v-if="soundBlocked" class="quiet-button" type="button" data-audio-control @click="showWithoutSound">{{ texts.ui.bellWithoutSound }}</button>
       <button class="quiet-button" type="button" :aria-pressed="slow" :disabled="phase === 'showing' || phase === 'winning'" @click="slow = !slow">{{ texts.ui.slow }}</button>
       <AssistButton :visible="assistReady" :pressed="assist" :disabled="phase !== 'answer'" @activate="assist = !assist" />
     </div>
