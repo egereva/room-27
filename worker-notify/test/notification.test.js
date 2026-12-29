@@ -65,9 +65,9 @@ async function setup(t, { migrate = true, bindings = {}, outboundService } = {})
   return { worker, db, applyMigration, post, telegram, notification }
 }
 
-async function status(response, code, bodyStatus) {
+async function status(response, code, bodyStatus, delivery) {
   assert.equal(response.status, code)
-  assert.deepEqual(await response.json(), { status: bodyStatus })
+  assert.deepEqual(await response.json(), delivery ? { status: bodyStatus, delivery } : { status: bodyStatus })
 }
 
 test('миграция сохраняет существующие таблицы и данные при повторном применении', async t => {
@@ -95,7 +95,7 @@ test('фиксированный текст, московское время, о
   assert.deepEqual(responses.map(response => response.status), [200, 200, 200])
   assert.deepEqual((await Promise.all(responses.map(response => response.json()))).map(body => body.status).sort(),
     ['duplicate', 'duplicate', 'sent'])
-  await status(await post(id), 200, 'duplicate')
+  await status(await post(id), 200, 'duplicate', 'sent')
   const row = await notification(id)
   assert.equal(row.status, 'sent')
   assert.equal(row.telegram_message_id, 47)
@@ -206,7 +206,7 @@ test('при разрыве связи с Telegram запрос не отпра�
   const id = randomUUID()
   await status(await post(id), 502, 'uncertain')
   assert.equal((await notification(id)).status, 'uncertain')
-  await status(await post(id), 200, 'duplicate')
+  await status(await post(id), 200, 'duplicate', 'uncertain')
   assert.equal(outbound, 1)
 })
 
@@ -217,7 +217,7 @@ test('ответ Telegram 5xx или перенаправление оставл
   for (const id of [randomUUID(), randomUUID()]) {
     await status(await post(id), 502, 'uncertain')
     assert.equal((await notification(id)).status, 'uncertain')
-    await status(await post(id), 200, 'duplicate')
+    await status(await post(id), 200, 'duplicate', 'uncertain')
   }
 })
 
@@ -227,11 +227,11 @@ test('явный отказ Telegram и незавершённая резерв�
   const id = randomUUID()
   await status(await post(id), 502, 'rejected')
   assert.equal((await notification(id)).telegram_error_code, 429)
-  await status(await post(id), 200, 'duplicate')
+  await status(await post(id), 200, 'duplicate', 'rejected')
 
   const pendingId = randomUUID()
   await db.prepare("INSERT INTO room27_demo_notifications VALUES (?, 1, 'sending', NULL, NULL, NULL)").bind(pendingId).run()
-  await status(await post(pendingId), 200, 'duplicate')
+  await status(await post(pendingId), 200, 'duplicate', 'sending')
   assert.equal((await notification(pendingId)).status, 'sending')
 })
 

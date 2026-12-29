@@ -24,6 +24,5 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', updateVis
   >
     <span v-if="sheet" class="roof-box-art" aria-hidden="true" />
     <span v-else class="roof-box-fallback">Забирай!</span>
-    <span class="roof-box-mark" aria-hidden="true">✦</span>
   </button>
 </template>

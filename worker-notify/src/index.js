@@ -30,12 +30,12 @@ const reserveNotificationSql = `
   ON CONFLICT(playthrough_id) DO NOTHING
   RETURNING playthrough_id`
 
-function reply(status, code, origin, headers) {
+function reply(status, code, origin, headers, delivery) {
   const responseHeaders = new Headers(headers)
   responseHeaders.set('Cache-Control', 'no-store')
   responseHeaders.set('Vary', 'Origin')
   if (origin) responseHeaders.set('Access-Control-Allow-Origin', origin)
-  return code ? Response.json({ status: code }, { status, headers: responseHeaders })
+  return code ? Response.json(delivery ? { status: code, delivery } : { status: code }, { status, headers: responseHeaders })
     : new Response(null, { status, headers: responseHeaders })
 }
 
@@ -52,9 +52,9 @@ function demoCertificate(request) {
   } })
 }
 
-function confirmationReply(status, code, origin, playthroughId, headers) {
+function confirmationReply(status, code, origin, playthroughId, headers, delivery) {
   console.log(JSON.stringify({ event: 'demo_confirmation', id: playthroughId, http: status, code }))
-  return reply(status, code, origin, headers)
+  return reply(status, code, origin, headers, delivery)
 }
 
 async function authorized(request, expectedDigest) {
@@ -154,7 +154,11 @@ export default {
       eventId = playthroughId
       // Only the request that inserts the row can contact Telegram.
       const reserved = await env.DB.prepare(reserveNotificationSql).bind(playthroughId, confirmedAt).first()
-      if (!reserved) return confirmationReply(200, 'duplicate', origin, eventId)
+      if (!reserved) {
+        const status = await env.DB.prepare('SELECT status FROM room27_demo_notifications WHERE playthrough_id = ?1')
+          .bind(eventId).first('status')
+        return confirmationReply(200, 'duplicate', origin, eventId, undefined, status ?? 'unknown')
+      }
 
       const delivery = deliverAndRecord(env, playthroughId, confirmedAt).catch(() => undefined)
       ctx.waitUntil(delivery)

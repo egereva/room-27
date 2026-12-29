@@ -251,7 +251,7 @@ test('раскрывает подарок при ошибке загрузки �
   await page.getByRole('button', { name: /^Колокольчик 3\./ }).click()
   await page.getByRole('button', { name: 'Открыть подарок' }).click()
   await page.getByRole('button', { name: texts.finale.openCertificate }).click()
-  await expect(page.getByRole('link', { name: /^(Хватаю!|Скачать PDF)$/ })).toBeEnabled()
+  await expect(page.getByRole('button', { name: texts.finale.download })).toBeEnabled()
   expect((await readStarts(page)).filter(event => event.track === 'reveal')).toEqual([])
 })
 

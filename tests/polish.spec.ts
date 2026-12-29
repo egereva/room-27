@@ -87,7 +87,7 @@ test('сбрасывает неверный ручной повтор, изол�
   await expect(phase(page)).toHaveAttribute('data-phase', 'winning')
   await page.clock.runFor(2000)
   await expect(reveal(page)).toHaveCount(1)
-  await expect(page.getByRole('link', { name: 'Хватаю!' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: texts.finale.download })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Открыть подарок' })).toBeVisible()
   await expect(page.locator('.bell-challenge')).toHaveCount(0)
   await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).step, progressKey)).toBe('reveal')

@@ -1,11 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { texts } from '../app/data/texts'
-import { demoAttachment, serveDemoAttachment } from './demo-attachment'
-
-test.beforeEach(({ page }) => serveDemoAttachment(page))
+import { demoAttachment, useBrowserDownload } from './demo-attachment'
 
 test('выдаёт один PDF, показывает реплику на 1200 мс и затем отдельную карточку', async ({ page, isMobile }) => {
+  await useBrowserDownload(page)
   await page.setViewportSize({ width: 320, height: 540 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto('./')
@@ -75,9 +74,7 @@ test('выдаёт один PDF, показывает реплику на 1200 �
   const popups: string[] = []
   page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations.push(frame.url()) })
   page.context().on('page', popup => popups.push(popup.url()))
-  const link = await download.getAttribute('href')
-  expect(new URL(link!, gameUrl).pathname).toBe('/v1/demo/certificate')
-  await expect(download).toHaveAttribute('target', 'room27-certificate-download')
+  await expect(card.getByRole('link')).toHaveCount(0)
   await expect(page.locator('iframe[name=room27-certificate-download]')).toHaveAttribute('sandbox', 'allow-downloads')
   const original = await readFile('app/assets/demo-certificate.pdf')
   const downloadPdf = async () => {
@@ -172,6 +169,7 @@ test('выдаёт один PDF, показывает реплику на 1200 �
 })
 
 test('ошибка подготовки PDF сохраняет право скачать, старый флаг не подтверждает новый файл', async ({ page }) => {
+  await useBrowserDownload(page)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.addInitScript(() => {
     if (!localStorage.getItem('room27:progress:v1')) {
@@ -225,8 +223,8 @@ test('системное меню получает подготовленный 
   const original = await readFile('app/assets/demo-certificate.pdf')
   await expect(page.locator('html')).toHaveAttribute('data-shared-file', `ROOM27-DEMO.pdf:${original.length}`)
   await expect(page.locator('html')).toHaveAttribute('data-share-gesture', 'true')
-  await expect(confirm).toHaveCount(0)
-  await expect(page.getByRole('link', { name: 'Скачать PDF' })).toBeVisible()
+  await expect(confirm).toBeEnabled()
+  await expect(page.getByRole('dialog').getByRole('link')).toHaveCount(0)
   await save.click()
   await expect(confirm).toBeEnabled()
   await expect(save).toBeEnabled()
@@ -234,24 +232,25 @@ test('системное меню получает подготовленный 
   expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBeNull()
 })
 
-test('запасной способ оставляет адрес для ручного сохранения при отказе буфера обмена', async ({ page }) => {
+test('запрет системного меню позволяет скачать повторным нажатием без навигации', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'reveal', giftOpened: true, certificateOpen: true }))
-    Object.defineProperty(navigator, 'userAgent', { value: 'iPhone Telegram' })
-    Object.defineProperty(navigator, 'clipboard', { value: {
-      writeText: () => Promise.reject(new DOMException('Unavailable', 'NotAllowedError')),
-    } })
+    navigator.canShare = () => true
+    navigator.share = () => Promise.reject(new DOMException('Unavailable', 'NotAllowedError'))
   })
   await page.goto('./')
   const gameUrl = page.url()
-  await page.getByRole('button', { name: 'Скопировать адрес PDF' }).click()
-  await expect(page.getByLabel('Открой этот адрес вручную в Safari и сохрани PDF в «Файлы».')).toHaveValue(/\/v1\/demo\/certificate$/)
+  await demoAttachment(page).click()
+  await expect(page.getByText(texts.ui.downloadRetry)).toBeVisible()
   await expect(page.getByRole('button', { name: texts.ui.confirm })).toBeEnabled()
+  const [download] = await Promise.all([page.waitForEvent('download'), demoAttachment(page).click()])
+  expect((await readFile(await download.path())).equals(await readFile('app/assets/demo-certificate.pdf'))).toBe(true)
+  await expect(page.getByText(texts.ui.downloadRetry)).toHaveCount(0)
   expect(page.context().pages()).toHaveLength(1)
   await expect(page).toHaveURL(gameUrl)
 })
 
-test('при появлении коробки ореол усиливается, блик проходит один раз и коробка остаётся доступной', async ({ page }) => {
+test('коробка деликатно пульсирует без значка и останавливается после нажатия', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.addInitScript(() => {
@@ -260,40 +259,32 @@ test('при появлении коробки ореол усиливается
   await page.goto('./')
   const box = page.getByRole('button', { name: texts.finale.openGiftLabel })
   await expect(box.locator('.roof-box-art')).toBeVisible()
-  const effect = await box.evaluate(node => {
-    const sprite = node.querySelector('.roof-box-art')!
-    const find = (name: string) => node.getAnimations({ subtree: true })
-      .find((animation): animation is CSSAnimation => animation instanceof CSSAnimation && animation.animationName === name)!
-    const halo = find('box-arrival')
-    const sheen = find('box-sheen')
-    for (const animation of [halo, sheen]) animation.pause()
+  const art = box.locator('.roof-box-art')
+  await expect(box.locator('.roof-box-mark, .roof-box-fallback')).toHaveCount(0)
+  const effect = await art.evaluate(sprite => {
+    const [animation] = sprite.getAnimations()
+    animation.pause()
     const sample = (time: number) => {
-      halo.currentTime = time
-      sheen.currentTime = time
-      const glow = getComputedStyle(node, '::after')
-      const highlight = getComputedStyle(sprite, '::after')
-      return {
-        opacity: Number(glow.opacity), shine: Number(highlight.opacity), position: highlight.backgroundPosition,
-        haloPointer: glow.pointerEvents, sheenPointer: highlight.pointerEvents, mask: highlight.maskImage,
-      }
+      animation.currentTime = time
+      const style = getComputedStyle(sprite)
+      return { scale: new DOMMatrixReadOnly(style.transform).a, filter: style.filter }
     }
-    const result = {
-      start: sample(0), peak: sample(470), later: sample(780), settled: sample(1700),
-      iterations: [halo, sheen].map(animation => animation.effect!.getTiming().iterations),
-    }
-    sample(470)
-    return result
+    return { start: sample(0), peak: sample(1450), end: sample(2900), duration: animation.effect!.getTiming().duration }
   })
-  expect(effect.peak.opacity).toBeGreaterThan(effect.start.opacity + .4)
-  expect(effect.settled.opacity).toBeLessThan(effect.peak.opacity)
-  expect(effect.peak.shine).toBeGreaterThan(.5)
-  expect(effect.peak.position).not.toEqual(effect.later.position)
-  expect(effect.peak.mask).toContain('gift-box-states')
-  expect(effect.settled.shine).toBe(0)
-  expect(effect.iterations).toEqual([1, 1])
-  expect([effect.peak.haloPointer, effect.peak.sheenPointer]).toEqual(['none', 'none'])
-  await box.click()
+  expect(effect.duration).toBe(2900)
+  expect(effect.start.scale).toBeCloseTo(1)
+  expect(effect.peak.scale).toBeCloseTo(1.05)
+  expect(effect.end.scale).toBeCloseTo(1)
+  expect(effect.start.filter).not.toEqual(effect.peak.filter)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(art).toHaveCSS('animation-name', 'none')
+  await expect(art).toHaveCSS('filter', /drop-shadow/)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await box.focus()
+  await expect(box).toBeFocused()
+  await box.press('Enter')
   await expect(page.getByRole('heading', { name: texts.finale.title })).toBeVisible()
+  await expect(art).toHaveCSS('animation-name', 'none')
 })
 
 test('тестовый сброс позволяет снова подтвердить получение в том же проходе', async ({ page }) => {

@@ -15,7 +15,7 @@ import AssistButton from './components/AssistButton.vue'
 import Typewriter from './components/Typewriter.vue'
 import { useAssistClock } from './game/assistClock'
 import type { AssistPuzzle } from './game/assistClock'
-import { demoCertificateUrl, useDemoNotifications } from './game/demoNotifications'
+import { useDemoNotifications } from './game/demoNotifications'
 import { demoCertificateName, demoCertificateStage, demoClaimKey, demoCode, giftService, prepareDemoCertificate, qaGiftService } from './game/gift'
 import { fragmentSteps, newProgress, readProgress, saveProgress, steps } from './game/progress'
 import type { ReadableCopy, Step, StoryCopy } from './game/progress'
@@ -48,9 +48,10 @@ const soundButtonLabel = computed(() => audioStatus.value === 'ready' ? texts.ui
 const telegramBrowser = ref(false)
 const openingGift = ref(false)
 const demoMode = giftService.mode === 'demo'
-const notifyUrl = useRuntimeConfig().public.room27NotifyUrl
-const notifications = useDemoNotifications(notifyUrl)
-const { authorized: notificationAuthorized, latest: notificationEvent, retryable: retryableNotifications } = notifications
+const { room27NotifyUrl, room27Build } = useRuntimeConfig().public
+const notifications = useDemoNotifications(room27NotifyUrl)
+const { authorized: notificationAuthorized, retryable: retryableNotifications } = notifications
+const notificationEvent = computed(() => notifications.eventFor(progress.value.playthroughId))
 const qaRequested = ref(false)
 const qaChecking = ref(false)
 const qaError = ref(false)
@@ -60,17 +61,16 @@ const certificateStage = computed(() => demoMode
   ? demoCertificateStage(progress.value.downloadStarted, claimed.value)
   : claimed.value ? 'complete' : 'unavailable')
 const certificateFile = shallowRef<File>()
-const certificateAttachment = demoCertificateUrl(notifyUrl)
-const preferFiles = ref(false)
+const certificateDownload = ref('')
+const shareUnavailable = ref(false)
 const downloadLoading = ref(false)
 const downloadError = ref(false)
 const sharing = ref(false)
 const canShareCertificate = computed(() => {
   const file = certificateFile.value
-  if (!file || typeof navigator.share !== 'function') return false
+  if (!file || shareUnavailable.value || typeof navigator.share !== 'function') return false
   try { return navigator.canShare?.({ files: [file] }) === true } catch { return false }
 })
-const shareFirst = computed(() => preferFiles.value && canShareCertificate.value)
 const giftArtwork = ref<string>()
 let warmingGiftArtwork = false
 const acknowledgementDuration = 1200
@@ -80,7 +80,6 @@ const sceneTitle = ref<HTMLElement>()
 const startButton = ref<HTMLButtonElement>()
 const certificateButton = ref<HTMLButtonElement>()
 const certificateZoom = ref(false)
-const certificateLinkVisible = ref(false)
 const certificateViewport = ref<HTMLElement>()
 const certificateConfirm = ref<HTMLButtonElement>()
 const feedback = ref('')
@@ -253,8 +252,6 @@ onMounted(() => {
   qaRequested.value = demoMode && search.get('qa') === '1'
   notifications.initialize(qaRequested.value)
   telegramBrowser.value = /Telegram/i.test(navigator.userAgent)
-  preferFiles.value = telegramBrowser.value || /iPhone|iPad|iPod/i.test(navigator.userAgent)
-    || (/Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
   developer.value = demoMode && (qaRequested.value || search.get('dev') === '1')
   window.addEventListener('storage', refreshClaim)
   document.addEventListener('visibilitychange', updateAudioVisibility)
@@ -263,7 +260,11 @@ onMounted(() => {
   window.addEventListener('pagehide', pauseAudio)
   if (qaRequested.value) {
     if (notificationAuthorized.value) void unlockQa()
-  } else void restoreGame()
+  } else {
+    window.addEventListener('online', notifications.resumeNetwork)
+    notifications.resumeNetwork()
+    void restoreGame()
+  }
 })
 
 function freshProgress() {
@@ -315,6 +316,7 @@ async function restoreGame() {
 }
 
 onBeforeUnmount(() => {
+  window.removeEventListener('online', notifications.resumeNetwork)
   window.removeEventListener('storage', refreshClaim)
   document.removeEventListener('visibilitychange', updateAudioVisibility)
   window.removeEventListener('focus', updateAudioVisibility)
@@ -324,6 +326,7 @@ onBeforeUnmount(() => {
   audioAttempt++
   clearSceneTimers()
   downloadRequest?.abort()
+  if (certificateDownload.value) URL.revokeObjectURL(certificateDownload.value)
   stopSound()
   stopEffects()
 })
@@ -493,7 +496,6 @@ function open(next: Panel, target?: EventTarget | null) {
   hintLevel.value = 0
   input.value = ''
   certificateZoom.value = false
-  certificateLinkVisible.value = false
   panel.value = next
   armFridgeLight()
 }
@@ -934,63 +936,84 @@ async function prepareCertificate() {
   downloadError.value = false
   const request = new AbortController()
   downloadRequest = request
+  const timeout = setTimeout(() => request.abort(), 12000)
   try {
     const file = await prepareDemoCertificate(certificatePdf, request.signal)
-    if (!request.signal.aborted) certificateFile.value = file
+    if (!request.signal.aborted) {
+      certificateDownload.value = URL.createObjectURL(new Blob([file], { type: 'application/octet-stream' }))
+      certificateFile.value = file
+    }
   } catch {
-    if (!request.signal.aborted) downloadError.value = true
+    downloadError.value = true
   } finally {
+    clearTimeout(timeout)
     downloadRequest = undefined
     downloadLoading.value = false
   }
 }
 
-function downloadCertificate(event: MouseEvent) {
-  if (!event.isTrusted || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
-    || working.value || sharing.value || certificateStage.value === 'complete') {
-    event.preventDefault()
-    return
-  }
-  if (!certificateFile.value) {
-    event.preventDefault()
+function markDownloadStarted() {
+  if (progress.value.downloadStarted) return
+  const dialog = document.querySelector<HTMLDialogElement>('.certificate-dialog[open]')
+  const height = dialog?.offsetHeight
+  if (claimed.value) resetActivation()
+  progress.value.downloadStarted = true
+  void nextTick(() => {
+    if (dialog?.isConnected && height && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      dialog.animate([{ height: `${height}px` }, { height: `${dialog.offsetHeight}px` }], { duration: 200, easing: 'ease-out' })
+    }
+    if (!sharing.value) certificateConfirm.value?.focus({ preventScroll: true })
+  })
+}
+
+async function saveCertificate(event: MouseEvent) {
+  const file = certificateFile.value
+  if (!event.isTrusted || sharing.value || working.value || certificateStage.value === 'complete') return
+  if (!file) {
     void prepareCertificate()
     return
   }
-  feedback.value = ''
-  // Keep the native download on the same trusted click, with the original HTTP URL.
-  markDownloadStarted()
-}
-
-function markDownloadStarted() {
-  if (progress.value.downloadStarted) return
-  if (claimed.value) resetActivation()
-  progress.value.downloadStarted = true
-  void nextTick(() => certificateConfirm.value?.focus())
-}
-
-async function shareCertificate() {
-  const file = certificateFile.value
-  if (!file || !canShareCertificate.value || sharing.value || working.value || certificateStage.value === 'complete') return
   const run = progress.value
-  sharing.value = true
   feedback.value = ''
-  try {
-    await navigator.share({ files: [file] })
-    if (progress.value === run) markDownloadStarted()
-  } catch (error) {
-    if (progress.value === run && !(error instanceof DOMException && error.name === 'AbortError')) {
+  if (!canShareCertificate.value) {
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[name="room27-certificate-download"]')
+    if (!frame?.contentWindow || !certificateDownload.value) {
       feedback.value = texts.ui.downloadRetry
+      return
+    }
+    const attachment = document.createElement('a')
+    attachment.href = certificateDownload.value
+    attachment.download = demoCertificateName
+    attachment.target = frame.name
+    frame.after(attachment)
+    attachment.click()
+    attachment.remove()
+    markDownloadStarted()
+    return
+  }
+  sharing.value = true
+  // Open the system sheet directly on this gesture, before any await.
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  try {
+    const saving = navigator.share({ files: [file] })
+    markDownloadStarted()
+    await Promise.race([saving, new Promise<never>((_, reject) => {
+      deadline = setTimeout(() => reject(new DOMException('Share timed out', 'TimeoutError')), 30000)
+    })])
+  } catch (error) {
+    if (progress.value === run && panel.value === 'certificate') {
+      markDownloadStarted()
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        feedback.value = texts.ui.downloadRetry
+        if (error instanceof TypeError || (error instanceof DOMException
+          && ['NotAllowedError', 'NotSupportedError'].includes(error.name))) shareUnavailable.value = true
+      }
     }
   } finally {
+    clearTimeout(deadline)
     sharing.value = false
+    if (progress.value === run) void nextTick(() => certificateConfirm.value?.focus({ preventScroll: true }))
   }
-}
-
-function offerCertificateLink() {
-  if (!certificateAttachment || working.value || sharing.value) return
-  certificateLinkVisible.value = true
-  try { void navigator.clipboard?.writeText(certificateAttachment).catch(() => undefined) } catch { /* The address is selectable. */ }
-  markDownloadStarted()
 }
 
 function showAcknowledgement(duration: number) {
@@ -1003,10 +1026,11 @@ function showAcknowledgement(duration: number) {
 }
 
 async function confirmCertificate() {
-  if (working.value || sharing.value || certificateStage.value !== 'pending') return
+  if (working.value || certificateStage.value !== 'pending') return
   const playthroughId = progress.value.playthroughId
   working.value = true
   feedback.value = ''
+  if (demoMode) void notifications.send(playthroughId)
   try {
     await activeGiftService.value.confirm()
     claimed.value = await activeGiftService.value.isClaimed()
@@ -1017,7 +1041,6 @@ async function confirmCertificate() {
         progress.value.certificateAcknowledgementUntil = Date.now() + acknowledgementDuration
         showAcknowledgement(acknowledgementDuration)
       }
-      if (demoMode) void notifications.send(playthroughId)
     }
   } catch {
     feedback.value = texts.ui.confirmRetry
@@ -1147,13 +1170,13 @@ async function restart(resetClaim = false) {
       </template>
     </footer>
 
-    <GameDialog v-if="panel" :key="panel" :class="{ 'tray-dialog': panel === 'tray', 'safe-dialog': panel === 'open-safe', 'pass-dialog': panel === 'personal', 'reward-dialog': panel === 'reward', 'parchment-dialog': panel === 'papers', 'gift-dialog': panel === 'gift' || panel === 'certificate', 'certificate-dialog': panel === 'certificate', 'completion-dialog': panel === 'acknowledgement' || panel === 'completion' }" @close="closeDialog">
+    <GameDialog v-if="panel" :key="panel === 'acknowledgement' || panel === 'completion' ? 'final' : panel" :class="{ 'tray-dialog': panel === 'tray', 'safe-dialog': panel === 'open-safe', 'pass-dialog': panel === 'personal', 'reward-dialog': panel === 'reward', 'parchment-dialog': panel === 'papers', 'gift-dialog': panel === 'gift' || panel === 'certificate', 'certificate-dialog': panel === 'certificate', 'completion-dialog': panel === 'acknowledgement' || panel === 'completion' }" @close="closeDialog">
       <template v-if="panel === 'acknowledgement' || panel === 'completion'">
         <div v-if="panel === 'completion'" class="completion-stars" aria-hidden="true"><i v-for="star in 6" :key="star" /></div>
         <p id="dialog-title" class="completion-message" tabindex="-1" autofocus>{{ panelTitles[panel] }}</p>
       </template>
       <template v-else>
-        <button v-if="!intro && !awaitingCertificateConfirmation && audioStatus === 'retry'" class="hud-button sound-button dialog-sound" type="button" :title="texts.ui.soundRetry" :aria-label="texts.ui.soundRetry" @click="toggleAudio">
+        <button v-if="!intro && panel !== 'certificate' && audioStatus === 'retry'" class="hud-button sound-button dialog-sound" type="button" :title="texts.ui.soundRetry" :aria-label="texts.ui.soundRetry" @click="toggleAudio">
           <span class="sound-icon" aria-hidden="true"><i /><i /><i /></span>
         </button>
         <p v-if="!awaitingCertificateConfirmation" class="eyebrow dialog-kicker">{{ panel === 'settings' ? texts.ui.brand : scene.name }}</p>
@@ -1245,17 +1268,9 @@ async function restart(resetClaim = false) {
           <p class="gift-urgency">{{ texts.finale.urgency }}</p>
         </template>
         <div class="gift-actions">
-          <button v-if="shareFirst" type="button" :class="certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :disabled="working || sharing" @click="shareCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></button>
-          <p v-if="shareFirst && certificateStage === 'available'" class="certificate-save-hint">Если доступно, выбери «Сохранить в Файлы».</p>
-          <a v-if="certificateAttachment && certificateStage !== 'complete'" :class="shareFirst || certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :href="certificateAttachment" :download="demoCertificateName" target="room27-certificate-download" :aria-disabled="working || sharing || downloadLoading" @click="downloadCertificate" @auxclick.prevent>{{ shareFirst ? 'Скачать PDF' : texts.finale.download }} <span aria-hidden="true">↓</span></a>
+          <button type="button" :class="certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :disabled="working || sharing || downloadLoading" @click="saveCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></button>
           <iframe name="room27-certificate-download" title="Загрузка сертификата" sandbox="allow-downloads" hidden />
-          <button v-if="canShareCertificate && !shareFirst" type="button" class="quiet-button" :disabled="working || sharing" @click="shareCertificate">Сохранить через меню</button>
-          <button v-if="certificateStage === 'pending'" ref="certificateConfirm" type="button" class="primary-button certificate-confirm" :disabled="working || sharing" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
-        </div>
-        <button v-if="certificateAttachment && (preferFiles || certificateStage === 'pending')" type="button" class="quiet-button" :disabled="working || sharing" @click="offerCertificateLink">Скопировать адрес PDF</button>
-        <div v-if="certificateLinkVisible" class="certificate-copy">
-          <label for="certificate-copy">Открой этот адрес вручную в Safari и сохрани PDF в «Файлы».</label>
-          <input id="certificate-copy" :value="certificateAttachment" type="text" readonly>
+          <button v-if="certificateStage === 'pending'" ref="certificateConfirm" type="button" class="primary-button certificate-confirm" :disabled="working" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
         </div>
         <p v-if="downloadError" class="inline-message" role="status">{{ texts.ui.downloadRetry }}</p>
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
@@ -1269,14 +1284,20 @@ async function restart(resetClaim = false) {
             <dt>Последняя попытка</dt><dd>{{ audioDiagnostics.result }}</dd>
             <dt>Ошибки</dt><dd>{{ audioDiagnostics.errors.join('\n') || '—' }}</dd>
           </dl>
-          <dl class="audio-diagnostics notification-diagnostics" aria-label="Диагностика уведомлений">
+          <dl v-if="qaRequested" class="audio-diagnostics notification-diagnostics" aria-label="Диагностика уведомлений">
+            <dt>Сборка</dt><dd data-notify="build">{{ room27Build }}</dd>
             <dt>Тестовая авторизация</dt><dd data-notify="authorization">{{ notificationAuthorized ? 'да' : 'нет' }}</dd>
+            <dt>Подтверждение нажато</dt><dd data-notify="confirmed">{{ notificationEvent ? 'да' : 'нет' }}</dd>
+            <dt>Вызов запроса</dt><dd data-notify="attempts">{{ notificationEvent?.attempts ?? 0 }}</dd>
             <dt>Состояние запроса</dt><dd data-notify="state">{{ notificationEvent?.state ?? 'idle' }}</dd>
             <dt>HTTP-статус</dt><dd data-notify="http">{{ notificationEvent?.http ?? '—' }}</dd>
+            <dt>Результат доставки</dt><dd data-notify="delivery">{{ notificationEvent?.delivery ?? '—' }}</dd>
             <dt>Код ошибки</dt><dd data-notify="error">{{ notificationEvent?.code ?? '—' }}</dd>
             <dt>ID события</dt><dd data-notify="id">{{ notificationEvent?.id ?? '—' }}</dd>
           </dl>
-          <button v-for="event in retryableNotifications" :key="event.id" class="quiet-button" type="button" :disabled="!notificationAuthorized" @click="notifications.send(event.id)">Повторить запрос {{ event.id }}</button>
+          <template v-if="qaRequested">
+            <button v-for="event in retryableNotifications" :key="event.id" class="quiet-button" type="button" :disabled="!notificationAuthorized" @click="notifications.send(event.id)">Повторить запрос {{ event.id }}</button>
+          </template>
           <button class="quiet-button" type="button" :disabled="!claimed" @click="resetActivation">{{ texts.ui.resetActivation }}</button>
           <button class="quiet-button" type="button" @click="restart(true)">{{ qaRequested ? 'Начать новый QA-тест' : texts.ui.reset }}</button>
         </div>

@@ -5,7 +5,10 @@ export default defineNuxtConfig({
   devtools: { enabled: false },
   css: ['~/assets/css/game.css'],
   runtimeConfig: {
-    public: { room27NotifyUrl: 'https://room27-notify.marina-egereva.workers.dev/v1/demo/confirm' },
+    public: {
+      room27NotifyUrl: 'https://room27-notify.marina-egereva.workers.dev/v1/demo/confirm',
+      room27Build: new Date().toISOString(),
+    },
   },
   app: {
     head: {

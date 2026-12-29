@@ -14,20 +14,22 @@ test('десять быстрых тапов вращают кольцо без 
   const hotspot = page.getByRole('button', { name: 'Круглый замок', exact: true })
   await expect(hotspot).toHaveCSS('touch-action', 'manipulation')
   await hotspot.tap()
-  const ring = page.getByRole('button', { name: /^Внешнее кольцо/ })
-  await expect(ring).toHaveCSS('touch-action', 'manipulation')
-  const target = await ring.boundingBox()
-  expect(target).toBeTruthy()
   const scale = () => page.evaluate(() => visualViewport?.scale)
   const initialScale = await scale()
-  await ring.evaluate(node => {
-    node.dataset.tapCount = '0'
-    node.addEventListener('click', () => { node.dataset.tapCount = String(Number(node.dataset.tapCount) + 1) })
-  })
-  for (let tap = 0; tap < 10; tap++) await page.touchscreen.tap(target!.x + target!.width / 2, target!.y + target!.height / 2)
-  await expect(ring).toHaveAttribute('data-tap-count', '10')
-  expect(await scale()).toBe(initialScale)
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('room27:progress:v1')!).rings)).toEqual([0, 1, 3])
+  for (const name of texts.ui.rings) {
+    const ring = page.getByRole('button', { name: new RegExp(`^${name}`) })
+    await expect(ring).toHaveCSS('touch-action', 'manipulation')
+    const target = await ring.boundingBox()
+    expect(target).toBeTruthy()
+    await ring.evaluate(node => {
+      node.dataset.tapCount = '0'
+      node.addEventListener('click', () => { node.dataset.tapCount = String(Number(node.dataset.tapCount) + 1) })
+    })
+    for (let tap = 0; tap < 10; tap++) await page.touchscreen.tap(target!.x + target!.width / 2, target!.y + target!.height / 2)
+    await expect(ring).toHaveAttribute('data-tap-count', '10')
+    expect(await scale()).toBe(initialScale)
+  }
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('room27:progress:v1')!).rings)).toEqual([0, 3, 1])
 
   const restore = async (step: string) => {
     await page.evaluate(step => localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step })), step)

@@ -1,13 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { texts } from '../app/data/texts'
-import { demoAttachment, serveDemoAttachment } from './demo-attachment'
+import { demoAttachment, useBrowserDownload } from './demo-attachment'
 
 const notifyRoute = '**/v1/demo/confirm'
 const progressKey = 'room27:progress:v1'
 
 test('тестовая ссылка переживает перезагрузку, а сбой уведомления оставляет финал доступным', async ({ page }) => {
-  await serveDemoAttachment(page)
+  await useBrowserDownload(page)
   const token = randomBytes(32).toString('base64url')
   const attempts: string[] = []
   let releaseReply!: () => void
@@ -109,10 +109,12 @@ test('обычная ссылка завершает игру без запро�
   await page.getByRole('button', { name: texts.ui.confirm, exact: true }).click()
   await expect(page.getByRole('dialog', { name: texts.finale.completion, exact: true })).toBeVisible()
   expect(requests).toBe(0)
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('room27:notify-events:v1')!).at(-1)))
+    .toMatchObject({ state: 'no_auth', attempts: 0, code: 'missing_authorization' })
+  expect(await page.locator('[data-notify]').count()).toBe(0)
 })
 
 test('QA проверяет токен в Worker и вручную повторяет прерванный запрос с тем же ID', async ({ page }) => {
-  await serveDemoAttachment(page)
   const token = randomBytes(32).toString('base64url')
   const cors = () => ({ 'access-control-allow-origin': new URL(page.url()).origin })
   const attempts: string[] = []
@@ -125,11 +127,13 @@ test('QA проверяет токен в Worker и вручную повтор�
     expect(await request.headerValue('authorization') === `Bearer ${token}`).toBe(true)
     attempts.push(request.postDataJSON().playthroughId)
     if (attempts.length === 1) return route.abort('failed')
-    return route.fulfill({ status: 200, json: { status: 'duplicate' }, headers: cors() })
+    return route.fulfill({ status: 200, json: { status: 'duplicate', delivery: 'uncertain' }, headers: cors() })
   })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.addInitScript(key => {
     localStorage.setItem('room27:audio-muted:v1', '1')
+    navigator.canShare = ({ files } = {}) => files?.[0]?.type === 'application/pdf'
+    navigator.share = () => Promise.reject(new DOMException('Canceled', 'AbortError'))
     if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ version: 4, step: 'corridor' }))
   }, progressKey)
   await page.goto('./?qa=1')
@@ -148,9 +152,8 @@ test('QA проверяет токен в Worker и вручную повтор�
   await unlock.click()
   await roof.click()
   await page.getByRole('button', { name: texts.finale.openCertificate }).click()
-  const received = page.waitForEvent('download')
   await demoAttachment(page).click()
-  expect((await received).suggestedFilename()).toBe('ROOM27-DEMO.pdf')
+  expect(attempts).toEqual([])
   await page.getByRole('button', { name: texts.ui.confirm, exact: true }).click()
   const finalCard = page.getByRole('dialog', { name: texts.finale.completion, exact: true })
   await expect(finalCard).toBeVisible()
@@ -162,12 +165,18 @@ test('QA проверяет токен в Worker и вручную повтор�
   await page.getByRole('button', { name: texts.ui.close }).click()
   await page.getByRole('button', { name: texts.ui.settings }).click()
   await expect(page.locator('[data-notify=authorization]')).toHaveText('да')
+  await expect(page.locator('[data-notify=build]')).not.toBeEmpty()
+  await expect(page.locator('[data-notify=confirmed]')).toHaveText('да')
+  await expect(page.locator('[data-notify=attempts]')).toHaveText('1')
   await expect(page.locator('[data-notify=state]')).toHaveText('retry')
   await expect(page.locator('[data-notify=error]')).toHaveText(/network_error|interrupted/)
   await expect(page.locator('[data-notify=id]')).toHaveText(id)
   await page.getByRole('button', { name: `Повторить запрос ${id}` }).click()
   await expect(page.locator('[data-notify=state]')).toHaveText('duplicate')
+  await expect(page.locator('[data-notify=delivery]')).toHaveText('uncertain')
+  await expect(page.locator('[data-notify=attempts]')).toHaveText('2')
   await expect(page.locator('[data-notify=http]')).toHaveText('200')
+  await expect(page.getByRole('button', { name: `Повторить запрос ${id}` })).toHaveCount(0)
   expect(attempts).toEqual([id, id])
   expect(await page.evaluate(token => document.body.textContent?.includes(token), token)).toBe(false)
   await page.getByRole('button', { name: 'Начать новый QA-тест' }).click()

@@ -4,9 +4,7 @@ import { ASSIST_DELAY_MS } from '../app/game/assistClock'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page, TestInfo } from '@playwright/test'
-import { demoAttachment, serveDemoAttachment } from './demo-attachment'
-
-test.beforeEach(({ page }) => serveDemoAttachment(page))
+import { demoAttachment, useBrowserDownload } from './demo-attachment'
 
 const door = (page: Page) => page.getByRole('button', { name: 'Входная дверь' })
 const cat = (page: Page) => page.getByRole('button', { name: 'Рыжий кот' })
@@ -165,6 +163,7 @@ async function pasteCode(page: Page, code: string) {
 }
 
 test('проходит весь маршрут, восстанавливает задачи и выдаёт демофайл', async ({ page, isMobile }, info) => {
+  await useBrowserDownload(page)
   test.setTimeout(95000)
   await page.clock.install()
   const errors: string[] = []
@@ -467,6 +466,7 @@ test('проходит весь маршрут, восстанавливает �
 })
 
 test('возвращает демо-сертификат после нового прохода и использует статичные позы в reduced motion', async ({ page }) => {
+  await useBrowserDownload(page)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.clock.install()
   await page.goto('./?dev=1')
