@@ -31,7 +31,7 @@ import trayArt from '../ROOM27-final-upgrade/assets/treat-tray.png?url'
 import certificatePreview from './assets/demo-certificate.png?url'
 import certificatePdf from './assets/demo-certificate.pdf?url'
 
-type Panel = OrderKind | 'reward' | 'lock' | 'tray' | 'atlas' | 'papers' | 'container' | 'open-safe' | 'personal' | 'fragments' | 'settings' | 'gift' | 'certificate'
+type Panel = OrderKind | 'reward' | 'lock' | 'tray' | 'atlas' | 'papers' | 'container' | 'open-safe' | 'personal' | 'fragments' | 'settings' | 'gift' | 'certificate' | 'completion'
 
 const progress = ref(newProgress())
 const ready = ref(false)
@@ -42,7 +42,7 @@ const audioStatus = ref<'idle' | 'starting' | 'ready' | 'retry'>('idle')
 const telegramBrowser = ref(false)
 const openingGift = ref(false)
 const demoMode = giftService.mode === 'demo'
-const certificateTaken = computed(() => demoMode ? progress.value.downloadStarted : claimed.value)
+const certificateTaken = computed(() => demoMode ? progress.value.downloadStarted && !claimed.value : claimed.value)
 const downloadCooldown = ref(false)
 const panel = ref<Panel | null>(null)
 const sceneTitle = ref<HTMLElement>()
@@ -192,7 +192,7 @@ const panelTitles: Record<Panel, string> = {
   entry: texts.street.puzzle.title, terminal: texts.reception.puzzle.title, reward: '', lock: texts.corridor.ringLock.title,
   tray: texts.ui.tray, atlas: texts.room.atlas.title, papers: texts.room.note.title, container: texts.room.safe.title,
   'open-safe': texts.room.safe.openedTitle, personal: texts.room.personalLock.title, fragments: texts.ui.fragments,
-  settings: texts.ui.settings, gift: texts.finale.title, certificate: texts.finale.certificateTitle,
+  settings: texts.ui.settings, gift: texts.finale.title, certificate: texts.finale.certificateTitle, completion: texts.finale.completion,
 }
 const snow = Array.from({ length: 22 }, (_, index) => ({
   left: `${(index * 47 + 13) % 103}%`, '--fall-time': `${10 + index % 8}s`, '--fall-delay': `${-index * 1.57}s`,
@@ -379,7 +379,7 @@ async function toggleCertificateZoom() {
 }
 
 async function close(restoreFocus = true) {
-  const returnTo = origin ?? (panel.value === 'gift' ? document.querySelector<HTMLElement>('.roof-box') : null)
+  const returnTo = origin ?? (panel.value === 'gift' || panel.value === 'completion' ? document.querySelector<HTMLElement>('.roof-box') : null)
   const trayClosed = panel.value === 'tray'
   const acknowledged = panel.value === 'reward' ? progress.value.reward : null
   origin = null
@@ -784,7 +784,7 @@ function downloadCertificate(event: MouseEvent) {
     return
   }
   progress.value.downloadStarted = true
-  if (!certificateCelebration.value) {
+  if (!claimed.value && !certificateCelebration.value) {
     certificateCelebration.value = true
     void nextTick(() => {
       if (certificateTaken.value) certificateCompletion.value?.focus({ preventScroll: true })
@@ -802,6 +802,7 @@ async function confirmCertificate() {
   try {
     await giftService.confirm()
     claimed.value = await giftService.isClaimed()
+    if (claimed.value && panel.value === 'certificate') open('completion')
   } catch {
     feedback.value = texts.ui.confirmRetry
   } finally {
@@ -926,12 +927,18 @@ async function restart(resetClaim = false) {
       </template>
     </footer>
 
-    <GameDialog v-if="panel" :key="panel" :class="{ 'tray-dialog': panel === 'tray', 'safe-dialog': panel === 'open-safe', 'pass-dialog': panel === 'personal', 'reward-dialog': panel === 'reward', 'parchment-dialog': panel === 'papers', 'gift-dialog': panel === 'gift' || panel === 'certificate', 'certificate-dialog': panel === 'certificate' }" @close="closeDialog">
-      <button v-if="!intro && audioStatus === 'retry'" class="hud-button sound-button dialog-sound" type="button" :title="texts.ui.soundRetry" :aria-label="texts.ui.soundRetry" @click="enableAudio(true)">
-        <span class="sound-icon" aria-hidden="true"><i /><i /><i /></span>
-      </button>
-      <p class="eyebrow dialog-kicker">{{ panel === 'settings' ? texts.ui.brand : scene.name }}</p>
-      <h2 id="dialog-title" tabindex="-1" autofocus>{{ currentRewardCopy && panel === 'reward' ? currentRewardCopy.title : panelTitles[panel] }}</h2>
+    <GameDialog v-if="panel" :key="panel" :class="{ 'tray-dialog': panel === 'tray', 'safe-dialog': panel === 'open-safe', 'pass-dialog': panel === 'personal', 'reward-dialog': panel === 'reward', 'parchment-dialog': panel === 'papers', 'gift-dialog': panel === 'gift' || panel === 'certificate', 'certificate-dialog': panel === 'certificate', 'completion-dialog': panel === 'completion' }" @close="closeDialog">
+      <template v-if="panel === 'completion'">
+        <div class="completion-stars" aria-hidden="true"><i v-for="star in 6" :key="star" /></div>
+        <p id="dialog-title" class="completion-message" tabindex="-1" autofocus>{{ panelTitles.completion }}</p>
+      </template>
+      <template v-else>
+        <button v-if="!intro && audioStatus === 'retry'" class="hud-button sound-button dialog-sound" type="button" :title="texts.ui.soundRetry" :aria-label="texts.ui.soundRetry" @click="enableAudio(true)">
+          <span class="sound-icon" aria-hidden="true"><i /><i /><i /></span>
+        </button>
+        <p class="eyebrow dialog-kicker">{{ panel === 'settings' ? texts.ui.brand : scene.name }}</p>
+        <h2 id="dialog-title" tabindex="-1" autofocus>{{ currentRewardCopy && panel === 'reward' ? currentRewardCopy.title : panelTitles[panel] }}</h2>
+      </template>
 
       <template v-if="panel === 'entry'">
         <p>{{ texts.street.puzzle.instruction }}</p>
@@ -1037,7 +1044,7 @@ async function restart(resetClaim = false) {
         </div>
       </template>
 
-      <p v-if="panel !== 'personal' && telegramBrowser && audioStarted && audioStatus === 'retry'" class="sound-browser-hint">{{ texts.ui.soundBrowserHint }}</p>
+      <p v-if="panel !== 'personal' && panel !== 'completion' && telegramBrowser && audioStarted && audioStatus === 'retry'" class="sound-browser-hint">{{ texts.ui.soundBrowserHint }}</p>
       <template v-if="['entry', 'terminal', 'lock', 'atlas', 'personal'].includes(panel) && !(panel === 'personal' && progress.step === 'pass-open')">
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
         <p v-if="hint" class="inline-message hint-message" role="status">{{ hint }}</p>
