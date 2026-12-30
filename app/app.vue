@@ -977,14 +977,15 @@ async function prepareCertificate() {
   downloadError.value = false
   const request = new AbortController()
   downloadRequest = request
-  const timeout = setTimeout(() => request.abort(), 12000)
-  const run = progress.value
+  const timeout = setTimeout(() => request.abort(), personalRequested.value ? 60000 : 12000)
+  const { playthroughId } = progress.value
   try {
     if (personalRequested.value) {
-      if (!run.playthroughId) throw new Error('Missing playthrough ID')
-      const gift = await privateGift.prepare(run.playthroughId, request.signal)
-      if (!request.signal.aborted && progress.value === run) {
-        run.giftIssueId = gift.playthroughId
+      if (!playthroughId) throw new Error('Missing playthrough ID')
+      const gift = await privateGift.prepare(playthroughId, request.signal)
+      // Finishing the letter replaces the progress object within the same playthrough.
+      if (!request.signal.aborted && downloadRequest === request && progress.value.playthroughId === playthroughId) {
+        progress.value.giftIssueId = gift.playthroughId
         if (gift.received) {
           personalReceived.value = true
           if (panel.value === 'certificate') openCertificate()
@@ -1373,10 +1374,12 @@ async function restart(resetClaim = false) {
           <p class="gift-urgency">{{ texts.finale.urgency }}</p>
         </template>
         <div class="gift-actions">
-          <button type="button" :class="certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :disabled="working || sharing || downloadLoading" @click="saveCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></button>
+          <button v-if="personalRequested && downloadError" class="primary-button" type="button" :disabled="working" @click="prepareCertificate">{{ texts.finale.replay }}</button>
+          <button v-else type="button" :class="certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :disabled="working || sharing || downloadLoading || (personalRequested && !certificateFile)" @click="saveCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></button>
           <iframe name="room27-certificate-download" title="Загрузка сертификата" sandbox="allow-downloads" hidden />
           <button v-if="certificateStage === 'pending'" ref="certificateConfirm" type="button" class="primary-button certificate-confirm" :disabled="working || (personalRequested && !progress.giftIssueId)" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
         </div>
+        <progress v-if="personalRequested && downloadLoading" aria-label="Загрузка сертификата" />
         <p v-if="downloadError" class="inline-message" role="status">{{ texts.ui.downloadRetry }}</p>
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
       </template>

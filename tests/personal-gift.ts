@@ -28,7 +28,8 @@ export async function mockPersonalGift(page: Page, { final = false } = {}) {
     if (name === 'access' && credential === `Bearer ${invite}`) {
       exchanges++
       session = randomBytes(32).toString('base64url')
-      return route.fulfill({ json: { session, inviteId, expiresAt: Date.now() + 1800000 }, headers })
+      const expiresAt = await page.evaluate(() => Date.now() + 30 * 60_000)
+      return route.fulfill({ json: { session, inviteId, expiresAt }, headers })
     }
     if (!session || credential !== `Bearer ${session}`) return route.fulfill({ status: 401, headers })
     if (name === 'issue') {

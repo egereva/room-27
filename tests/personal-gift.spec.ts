@@ -47,7 +47,8 @@ test('персональная выдача переживает сбои и п�
 
   gift.setUnavailable(false)
   gift.expireSession()
-  await grab.click()
+  await expect(grab).toHaveCount(0)
+  await page.getByRole('button', { name: texts.finale.replay, exact: true }).click()
   const livePreview = page.getByRole('img', { name: 'Подарочный сертификат на урок игры на барабанах' })
   await expect(livePreview).toHaveAttribute('src', /^blob:/)
   await expect.poll(() => livePreview.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
@@ -151,4 +152,58 @@ test('персональное приглашение восстанавлива
   await expect(start).toBeVisible()
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('room27:progress:v1')!).step)).toBe('intro')
   expect(gift.exchanges()).toBe(1)
+})
+
+test('чтение поздравления во время загрузки сохраняет выдачу и первый тап открывает PDF', async ({ page }) => {
+  const gift = await mockPersonalGift(page)
+  await page.clock.install()
+  const accessKey = 'room27:personal-access:v1'
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript(() => {
+    navigator.canShare = () => true
+    navigator.share = async ({ files } = {}) => {
+      sessionStorage.setItem('share', JSON.stringify([files?.[0]?.name, navigator.userActivation.isActive]))
+      throw new DOMException('Canceled', 'AbortError')
+    }
+  })
+  await page.goto('./')
+  await page.evaluate(key => {
+    localStorage.setItem('room27:demo-claimed:v1', '1')
+    sessionStorage.setItem(key, 'stale')
+  }, accessKey)
+  await page.goto(`./?gift=1${gift.fragment}`)
+  await expect(page.getByRole('button', { name: texts.intro.start, exact: true })).toBeVisible()
+  await page.evaluate(key => {
+    const saved = JSON.parse(localStorage.getItem(key)!)
+    localStorage.setItem(key, JSON.stringify({ ...saved, step: 'reveal' }))
+  }, gift.progressKey)
+  await page.reload()
+  const box = page.getByRole('button', { name: texts.finale.openGiftLabel })
+  await expect(box).toBeVisible()
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/v1/gift/*/certificate', async route => {
+    await pending
+    await route.fallback()
+  })
+  await page.clock.fastForward(31 * 60_000)
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('pagehide'))
+    window.dispatchEvent(new Event('pageshow'))
+  })
+  await box.click()
+  await page.getByRole('button', { name: texts.finale.openCertificate }).click()
+  const grab = demoAttachment(page)
+  await expect(grab).toBeDisabled()
+  await expect.poll(() => gift.issues.size).toBe(1)
+  expect(gift.exchanges()).toBe(2)
+  await page.clock.fastForward(13000)
+  await expect(page.getByRole('progressbar')).toBeVisible()
+  await expect(grab).toBeDisabled()
+  release()
+  await expect(grab).toBeEnabled()
+  await expect(page.locator('.certificate-viewport img')).toHaveAttribute('src', /^blob:/)
+  await grab.click()
+  expect(await page.evaluate(() => sessionStorage.getItem('share'))).toBe(JSON.stringify(['ROOM27-CERTIFICATE.pdf', true]))
+  expect(gift.confirmations).toEqual([])
 })
