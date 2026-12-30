@@ -7,7 +7,7 @@ keep_vars = true
 
 [[rules]]
 type = "Data"
-globs = ["**/*.pdf"]
+globs = ["**/*.pdf", "**/private-preview.png"]
 fallthrough = true
 
 [observability]
@@ -15,6 +15,7 @@ enabled = false
 
 [vars]
 ALLOWED_ORIGIN = "https://egereva.github.io"
+GIFT_ISSUE_POLICY = "per-playthrough"
 
 [secrets]
 required = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "ROOM27_TEST_TOKEN_SHA256"]

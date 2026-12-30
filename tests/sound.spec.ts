@@ -1,10 +1,13 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { randomBytes } from 'node:crypto'
 import { texts } from '../app/data/texts'
+import { mockPersonalGift } from './personal-gift'
 
 type AudioEvent = {
-  event: 'start' | 'stop' | 'blackout' | 'tone' | 'click' | 'partial' | 'music-ramp'
+  event: 'start' | 'stop' | 'tone' | 'click' | 'partial' | 'music-ramp' | 'blackout'
   track?: 'ambience' | 'reveal' | 'effect'
+  asset?: string
   time: number
   offset?: number
   loopEnd?: number
@@ -25,6 +28,7 @@ declare global {
   interface Window {
     room27AudioEvents: AudioEvent[]
     room27Loop?: { buffer: AudioBuffer; end: number }
+    room27Ambience?: { source: AudioBufferSourceNode; gain?: AudioParam }
   }
 }
 
@@ -32,6 +36,23 @@ async function observeAudio(page: Page) {
   await page.addInitScript(() => {
     window.room27AudioEvents = []
     const tracks = new WeakMap<AudioBufferSourceNode, 'ambience' | 'reveal' | 'effect'>()
+    const assetByBytes = new WeakMap<ArrayBuffer, string>()
+    const assetByBuffer = new WeakMap<AudioBuffer, string>()
+    const readBytes = Response.prototype.arrayBuffer
+    Response.prototype.arrayBuffer = async function () {
+      const bytes = await readBytes.call(this)
+      const name = this.url.match(/\/([^/?.]+)(?:\.[\w-]+)?\.mp3(?:\?.*)?$/)?.[1]
+      if (name) assetByBytes.set(bytes, name)
+      return bytes
+    }
+    const decode = BaseAudioContext.prototype.decodeAudioData
+    BaseAudioContext.prototype.decodeAudioData = function (bytes, ...callbacks) {
+      const name = assetByBytes.get(bytes)
+      return decode.call(this, bytes, ...callbacks).then(buffer => {
+        if (name) assetByBuffer.set(buffer, name)
+        return buffer
+      })
+    }
     const originalStart = AudioBufferSourceNode.prototype.start
     const originalStop = AudioBufferSourceNode.prototype.stop
     const toneStart = OscillatorNode.prototype.start
@@ -71,7 +92,11 @@ async function observeAudio(page: Page) {
       const seam = track === 'ambience' && data ? Math.abs(data[0] - data[edge - 1]) : undefined
       if (track === 'ambience' && this.buffer) window.room27Loop = { buffer: this.buffer, end: this.loopEnd }
       originalStart.apply(this, args)
-      window.room27AudioEvents.push({ event: 'start', track, time: performance.now(), offset: args[1] ?? 0, loopEnd: this.loopEnd, seam, duration: this.buffer?.duration, pose: document.querySelector<HTMLElement>('[data-scene=room] .scene-cat')?.dataset.pose, bubble: [...document.querySelectorAll('.cat-bubble')].at(-1)?.textContent ?? undefined, trayOpen: !!document.querySelector('.tray-dialog[open]'), monitorAwake: !!document.querySelector('.terminal-signal'), safeOpen: !!document.querySelector('.safe-dialog[open]') })
+      if (track === 'ambience') {
+        const gain = [...bufferGains].find(([, candidate]) => candidate === this)?.[0]
+        window.room27Ambience = { source: this, gain }
+      }
+      window.room27AudioEvents.push({ event: 'start', track, asset: this.buffer ? assetByBuffer.get(this.buffer) : undefined, time: performance.now(), offset: args[1] ?? 0, loopEnd: this.loopEnd, seam, duration: this.buffer?.duration, pose: document.querySelector<HTMLElement>('[data-scene=room] .scene-cat')?.dataset.pose, bubble: [...document.querySelectorAll('.cat-bubble')].at(-1)?.textContent ?? undefined, trayOpen: !!document.querySelector('.tray-dialog[open]'), monitorAwake: !!document.querySelector('.terminal-signal'), safeOpen: !!document.querySelector('.safe-dialog[open]') })
     }
     AudioBufferSourceNode.prototype.stop = function (...args) {
       originalStop.apply(this, args)
@@ -95,13 +120,155 @@ async function observeAudio(page: Page) {
       })
     }
     document.addEventListener('animationstart', event => {
-      if (event.animationName === 'reveal-blackout') window.room27AudioEvents.push({ event: 'blackout', time: performance.now() })
+      if (event.animationName !== 'reveal-blackout') return
+      // The callback can arrive after the CSS timeline has already advanced.
+      const animation = document.getAnimations().find(item => (item as CSSAnimation).animationName === event.animationName)
+      if (typeof animation?.startTime === 'number' && animation.effect) {
+        window.room27AudioEvents.push({ event: 'blackout', time: animation.startTime + animation.effect.getTiming().delay })
+      }
     })
   })
 }
 
 const readAudio = (page: Page) => page.evaluate(() => window.room27AudioEvents)
 const readStarts = async (page: Page) => (await readAudio(page)).filter(event => event.event === 'start')
+
+async function expectAudibleAmbience(page: Page, expectedGain = .03) {
+  const state = () => page.evaluate(() => {
+    const ambience = window.room27Ambience
+    return { state: ambience?.source.context.state, time: ambience?.source.context.currentTime ?? 0, gain: ambience?.gain?.value ?? 0 }
+  })
+  await expect.poll(async () => (await state()).state).toBe('running')
+  await expect.poll(async () => (await state()).gain).toBeCloseTo(expectedGain, 3)
+  const initial = await state()
+  expect(initial.state).toBe('running')
+  await expect.poll(async () => (await state()).time).toBeGreaterThan(initial.time)
+}
+
+test('новый проход запускает звук после сохранённого отключения в предыдущем', async ({ page }) => {
+  await observeAudio(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('room27:progress:v1')) {
+      localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'reveal', giftOpened: true }))
+      localStorage.setItem('room27:audio-muted:v1', '1')
+    }
+  })
+  await page.goto('./')
+  await expect(page.locator('.hud .sound-button')).toHaveAttribute('data-audio', 'muted')
+  expect(await readStarts(page)).toEqual([])
+  await page.getByRole('button', { name: texts.finale.replay }).click()
+  await page.reload()
+  await page.getByRole('button', { name: texts.intro.start }).click()
+  await expectAudibleAmbience(page)
+  expect((await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+})
+
+test('первый жест после возврата восстанавливает звук, пока фоновый resume ждёт браузер', async ({ page }) => {
+  await observeAudio(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript(() => {
+    const state = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, 'state')!.get!
+    const resume = AudioContext.prototype.resume
+    const suspend = AudioContext.prototype.suspend
+    let interrupted = false
+    Object.defineProperty(AudioContext.prototype, 'state', {
+      get() { return interrupted ? 'interrupted' : state.call(this) },
+    })
+    AudioContext.prototype.suspend = function () {
+      return suspend.call(this).then(() => { interrupted = true })
+    }
+    AudioContext.prototype.resume = function () {
+      if (interrupted) {
+        const dataset = document.documentElement.dataset
+        if (!dataset.backgroundResume) {
+          dataset.backgroundResume = 'pending'
+          return new Promise<void>(() => {})
+        }
+        dataset.gestureResume = String(navigator.userActivation.isActive)
+        interrupted = false
+      }
+      return resume.call(this)
+    }
+  })
+  await page.goto('./')
+  await page.getByRole('button', { name: texts.intro.start }).click()
+  await expectAudibleAmbience(page)
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })))
+  await expect.poll(() => page.evaluate(() => window.room27Ambience?.source.context.state)).toBe('interrupted')
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+  await expect(page.locator('html')).toHaveAttribute('data-background-resume', 'pending')
+  await page.locator('.hud-brand').click()
+  await expect(page.locator('html')).toHaveAttribute('data-gesture-resume', 'true')
+  await expectAudibleAmbience(page)
+  expect((await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+  expect(await page.evaluate(() => localStorage.getItem('room27:audio-muted:v1'))).not.toBe('1')
+
+  await page.evaluate(() => (window.room27Ambience!.source.context as AudioContext).close())
+  await expect(page.locator('.hud .sound-button')).toHaveAttribute('data-audio', 'retry')
+  await page.locator('.hud-brand').click()
+  await expectAudibleAmbience(page)
+  expect((await readStarts(page)).map(event => event.track)).toEqual(['ambience', 'ambience'])
+})
+
+test('восстанавливает прежнее отключение, пока игрок сам не включит звук', async ({ page }) => {
+  await observeAudio(page)
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('room27:progress:v1')) {
+      localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 3, step: 'street' }))
+      localStorage.setItem('room27:sound:v1', '0')
+    }
+  })
+  await page.goto('./')
+  const sound = page.locator('.hud .sound-button')
+  await expect(sound).toHaveAttribute('data-audio', 'muted')
+  await page.locator('.hud-brand').click()
+  expect(await readStarts(page)).toEqual([])
+  await sound.click()
+  await expectAudibleAmbience(page)
+  await sound.click()
+  await expect(sound).toHaveAttribute('data-audio', 'muted')
+  await expect.poll(() => page.evaluate(() => window.room27Ambience?.source.context.state)).toBe('suspended')
+  await page.reload()
+  await expect(sound).toHaveAttribute('data-audio', 'muted')
+  expect(await readStarts(page)).toEqual([])
+  await sound.click()
+  await expectAudibleAmbience(page)
+})
+
+test('персональное приглашение запускает звук на первом Погнали', async ({ page, isMobile }) => {
+  await observeAudio(page)
+  const invite = await mockPersonalGift(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`./${invite.fragment}`)
+  expect(await readStarts(page)).toEqual([])
+  const start = page.getByRole('button', { name: texts.intro.start })
+  if (isMobile) await start.tap()
+  else await start.click()
+  await expectAudibleAmbience(page)
+  expect((await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+})
+
+test('новый QA-проход сбрасывает mute и запускает звук в жесте перезапуска', async ({ page }) => {
+  await observeAudio(page)
+  await page.addInitScript(() => {
+    localStorage.setItem('room27:audio-muted:v1', '1')
+    if (!sessionStorage.getItem('room27:qa-progress:v1')) {
+      sessionStorage.setItem('room27:qa-progress:v1', JSON.stringify({ version: 4, step: 'reveal' }))
+    }
+  })
+  await page.route('**/v1/demo/access', route => route.fulfill({
+    status: 204, headers: { 'access-control-allow-origin': new URL(page.url()).origin },
+  }))
+  const token = randomBytes(32).toString('base64url')
+  await page.goto(`./?qa=1#room27-test=${token}`)
+  await expect(page.locator('.hud .sound-button')).toHaveAttribute('data-audio', 'muted')
+  await page.getByRole('button', { name: texts.ui.settings }).click()
+  await page.getByRole('button', { name: 'Начать новый QA-тест' }).click()
+  await expectAudibleAmbience(page)
+  expect((await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+  expect(await page.evaluate(() => localStorage.getItem('room27:audio-muted:v1'))).toBe('1')
+})
 
 async function restoreBells(page: Page, heardPhrase = false, bellCount = 0) {
   await page.evaluate(({ heardPhrase, bellCount }) => {
@@ -111,7 +278,7 @@ async function restoreBells(page: Page, heardPhrase = false, bellCount = 0) {
   await expect(page.getByRole('heading', { name: texts.bells.title })).toBeVisible()
 }
 
-test('проигрывает четыре высоты и ритм партитуры, синхронизирует финал после доверенного жеста', async ({ page }) => {
+test('проигрывает четыре высоты и ритм партитуры после доверенного жеста', async ({ page }) => {
   await observeAudio(page)
   await page.goto('./')
   await page.evaluate(() => localStorage.setItem('room27:sound:v1', '0'))
@@ -158,17 +325,24 @@ test('проигрывает четыре высоты и ритм партит�
     expect(Math.abs(notes[index + 1].time - notes[index].time - beats * 640)).toBeLessThan(115)
   }
   expect((await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
-  for (const id of [3, 3, 3, 3, 3, 3, 3, 4, 1, 2, 3]) {
-    await page.getByRole('button', { name: new RegExp(`^Колокольчик ${id}\\.`) }).click()
-  }
+})
+
+test('синхронизирует первый удар сбивки с появлением финальной сцены', async ({ page }) => {
+  await observeAudio(page)
+  await page.goto('./')
+  await restoreBells(page, true, 10)
+  await page.getByRole('heading', { name: texts.bells.title }).click()
+  await expectAudibleAmbience(page, .005)
+  await page.getByRole('button', { name: /^Колокольчик 3\./ }).click()
   await expect(page.getByRole('button', { name: 'Открыть подарок' })).toBeEnabled()
-  await expect.poll(async () => (await readAudio(page)).some(event => event.event === 'blackout')).toBe(true)
-  const events = await readAudio(page)
-  const starts = events.filter(event => event.event === 'start')
-  expect(starts.map(event => event.track)).toEqual(['ambience', 'reveal'])
+  await expect.poll(async () => (await readStarts(page)).map(event => event.track)).toEqual(['ambience', 'reveal'])
+  const starts = await readStarts(page)
   const [, strike] = starts
-  const [release] = events.filter(event => event.event === 'blackout')
-  expect(Math.abs(strike.time + (.65 - (strike.offset ?? 0)) * 1000 - release.time)).toBeLessThan(115)
+  const firstHit = strike.time + (.65 - (strike.offset ?? 0)) * 1000
+  await expect.poll(async () => {
+    const release = (await readAudio(page)).find(event => event.event === 'blackout')
+    return release ? Math.abs(firstHit - release.time) : Infinity
+  }).toBeLessThan(115)
 
   await page.getByRole('button', { name: 'Открыть подарок' }).click()
   await page.reload()
@@ -234,7 +408,7 @@ test('одна фоновая петля плавно меняет громко�
     await page.getByRole('button', { name: new RegExp(`^Колокольчик ${id}\\.`) }).click()
   }
   await expect(page.getByRole('button', { name: texts.finale.openGiftLabel })).toBeEnabled()
-  expect((await levels()).some(event => event.level === 0)).toBe(true)
+  await expect.poll(async () => (await levels()).some(event => event.level === 0)).toBe(true)
   await expect.poll(async () => (await levels()).at(-1)?.level, { timeout: 20000 }).toBe(.03)
   const ramps = await levels()
   expect(ramps.find(event => event.level === .005)?.duration).toBeGreaterThan(.4)
@@ -265,7 +439,7 @@ test('проигрывает эффекты только при соответс
     await page.reload()
   }
   const effects = async () => (await readStarts(page)).filter(event => event.track === 'effect')
-  const hasDuration = (events: AudioEvent[], duration: number) => events.some(event => Math.abs((event.duration ?? 0) - duration) < .015)
+  const hasEffect = (events: AudioEvent[], asset: string) => events.some(event => event.asset === asset)
 
   await restore('reception')
   await page.getByRole('button', { name: 'Терминал', exact: true }).click()
@@ -273,7 +447,7 @@ test('проигрывает эффекты только при соответс
   const bell = page.getByRole('button', { name: 'Колокольчик на стойке' })
   await bell.click({ clickCount: 2 })
   await expect.poll(async () => (await effects()).length).toBe(1)
-  expect(hasDuration(await effects(), 1.6)).toBe(true)
+  expect(hasEffect(await effects(), 'desk-bell')).toBe(true)
   expect((await effects())[0].monitorAwake).toBe(true)
   await bell.click()
   expect(await effects()).toHaveLength(1)
@@ -285,18 +459,18 @@ test('проигрывает эффекты только при соответс
 
   await restore('room')
   await page.getByRole('button', { name: 'Красный холодильник' }).click()
-  await expect.poll(async () => hasDuration(await effects(), 1.57)).toBe(true)
+  await expect.poll(async () => hasEffect(await effects(), 'door-open')).toBe(true)
   await page.getByRole('button', { name: 'Рыба', exact: true }).click()
-  await expect.poll(async () => hasDuration(await effects(), 1.4)).toBe(true)
-  await expect.poll(async () => hasDuration(await effects(), 1.36)).toBe(true)
-  const rejection = (await effects()).find(event => hasDuration([event], 1.36))
+  await expect.poll(async () => hasEffect(await effects(), 'door-close')).toBe(true)
+  await expect.poll(async () => hasEffect(await effects(), 'cat-reject')).toBe(true)
+  const rejection = (await effects()).find(event => event.asset === 'cat-reject')
   expect(rejection).toMatchObject({ pose: 'hungry', bubble: 'Ну… банально', trayOpen: false })
   await page.getByRole('button', { name: 'Красный холодильник' }).click()
   await page.getByRole('button', { name: 'Сырничек', exact: true }).click()
-  await expect.poll(async () => hasDuration(await effects(), 2.71)).toBe(true)
-  const purr = (await effects()).find(event => hasDuration([event], 2.71))
+  await expect.poll(async () => hasEffect(await effects(), 'cat-purr')).toBe(true)
+  const purr = (await effects()).find(event => event.asset === 'cat-purr')
   expect(purr).toMatchObject({ pose: 'pleased', bubble: 'Опа, сырничек!', trayOpen: false })
-  expect((await effects()).filter(event => hasDuration([event], 2.71))).toHaveLength(1)
+  expect((await effects()).filter(event => event.asset === 'cat-purr')).toHaveLength(1)
 
   await restore('safe')
   await page.getByRole('button', { name: 'Панель сейфа' }).click()
@@ -307,28 +481,33 @@ test('проигрывает эффекты только при соответс
   expect(await effects()).toEqual([])
   await code.fill('1207')
   await page.getByLabel('Код сейфа').press('Enter')
-  await expect.poll(async () => hasDuration(await effects(), 1.75)).toBe(true)
-  expect((await effects()).find(event => hasDuration([event], 1.75))?.safeOpen).toBe(true)
+  await expect.poll(async () => hasEffect(await effects(), 'safe-unlock')).toBe(true)
+  expect((await effects()).find(event => event.asset === 'safe-unlock')?.safeOpen).toBe(true)
 })
 
 test('разблокирует звук в нажатии, повторяет запуск и восстанавливается после возврата и перезагрузки', async ({ page, isMobile }) => {
   await observeAudio(page)
   await page.addInitScript(() => {
-    const state = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, 'state')!.get!
+    Object.defineProperty(navigator, 'userAgent', { value: 'iPhone Telegram' })
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      const dataset = document.documentElement.dataset
+      if (!dataset.primerRejected) {
+        dataset.primerRejected = 'true'
+        return Promise.reject(new DOMException('Media temporarily blocked', 'NotAllowedError'))
+      }
+      return play.call(this).then(() => { dataset.primerResumed = 'true' })
+    }
     const resume = AudioContext.prototype.resume
-    let blockedContext: AudioContext | undefined
-    Object.defineProperty(AudioContext.prototype, 'state', {
-      get() {
-        return !blockedContext || this === blockedContext ? 'suspended' : state.call(this)
-      },
-    })
+    let firstContext: AudioContext | undefined
     AudioContext.prototype.resume = function () {
-      if (!blockedContext) {
-        blockedContext = this
+      if (!firstContext) {
+        firstContext = this
         document.documentElement.dataset.resumeGesture = String(navigator.userActivation?.isActive)
         document.documentElement.dataset.resumeOnIntro = String(!!document.querySelector('.invitation'))
+        return Promise.reject(new DOMException('Gesture required', 'NotAllowedError'))
       }
-      if (this === blockedContext) return Promise.reject(new DOMException('Gesture required', 'NotAllowedError'))
+      document.documentElement.dataset.sameAudioContext = String(this === firstContext)
       document.documentElement.dataset.resumed = 'true'
       return resume.call(this)
     }
@@ -347,9 +526,10 @@ test('разблокирует звук в нажатии, повторяет з
   const retry = page.getByRole('button', { name: texts.ui.soundRetry })
   await expect(retry).toBeVisible()
   expect(await readStarts(page)).toEqual([])
-  if (isMobile) await retry.tap()
-  else await retry.click()
+  await page.locator('.hud-brand').click()
   await expect.poll(async () => (await readStarts(page)).map(event => event.track)).toEqual(['ambience'])
+  await expect(page.locator('html')).toHaveAttribute('data-same-audio-context', 'true')
+  await expect(page.locator('html')).toHaveAttribute('data-primer-resumed', 'true')
   const musicLevels = async () => (await readAudio(page)).filter(event => event.event === 'music-ramp').map(event => event.level)
   expect(await musicLevels()).toEqual([.03])
 
@@ -401,6 +581,7 @@ test('при отказе звука не начинает показ и сох�
   await expect(bells).toHaveAttribute('data-phase', 'idle')
   await expect(bells.getByText(texts.ui.bellSoundBlocked)).toBeVisible()
   await expect(page.locator('.hud .sound-button')).toHaveAttribute('data-audio', 'retry')
+  expect(await page.evaluate(() => localStorage.getItem('room27:audio-muted:v1'))).toBeNull()
   await expect(page.getByText('AudioContext', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: texts.ui.settings }).click()
   const diagnostics = page.locator('.audio-diagnostics').filter({ hasText: 'AudioContext' })

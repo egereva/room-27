@@ -1,5 +1,4 @@
 export interface GiftService {
-  readonly mode: 'demo' | 'private'
   isClaimed(): Promise<boolean>
   verify(code: string): Promise<boolean>
   confirm(): Promise<void>
@@ -7,7 +6,7 @@ export interface GiftService {
 }
 
 export const demoClaimKey = 'room27:demo-claimed:v1'
-export const demoCode = '01012000'
+export const demoCode = '28041987'
 export const demoCertificateName = 'ROOM27-DEMO.pdf'
 
 export function demoCertificateStage(downloadStarted: boolean, confirmed: boolean) {
@@ -18,15 +17,17 @@ export function demoCertificateStage(downloadStarted: boolean, confirmed: boolea
 export async function prepareDemoCertificate(url: string, signal: AbortSignal) {
   const response = await fetch(url, { signal, redirect: 'error' })
   if (!response.ok) throw new Error(`Certificate request failed: ${response.status}`)
-  const file = await response.blob()
-  if (await file.slice(0, 5).text() !== '%PDF-') throw new Error('Invalid certificate PDF')
-  return new File([file], demoCertificateName, { type: 'application/pdf' })
+  return fileFromPdf(await response.blob(), demoCertificateName)
+}
+
+export async function fileFromPdf(blob: Blob, name: string) {
+  if (await blob.slice(0, 5).text() !== '%PDF-') throw new Error('Invalid certificate PDF')
+  return new File([blob], name, { type: 'application/pdf' })
 }
 
 function demoGiftService(storage: () => Storage, key: string): GiftService {
   let claimInMemory: boolean | undefined
   return {
-    mode: 'demo',
     async isClaimed() {
       if (claimInMemory !== undefined) return claimInMemory
       try {

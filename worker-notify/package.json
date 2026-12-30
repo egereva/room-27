@@ -5,7 +5,10 @@
   "scripts": {
     "test": "node --test",
     "check:bundle": "wrangler deploy --dry-run --outdir dist",
-    "create:test-link": "node scripts/create-test-link.mjs"
+    "check:private-bundle": "node scripts/private-bundle.mjs",
+    "deploy:private": "node scripts/private-bundle.mjs --deploy",
+    "create:test-link": "node scripts/create-test-link.mjs",
+    "create:gift-invite": "node scripts/create-gift-invite.mjs"
   },
   "devDependencies": {
     "miniflare": "5.20261217.1",

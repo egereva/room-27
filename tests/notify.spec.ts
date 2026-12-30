@@ -176,6 +176,7 @@ test('QA проверяет токен в Worker и вручную повтор�
   await expect(page.locator('[data-notify=delivery]')).toHaveText('uncertain')
   await expect(page.locator('[data-notify=attempts]')).toHaveText('2')
   await expect(page.locator('[data-notify=http]')).toHaveText('200')
+  await expect(page.getByRole('button', { name: texts.ui.resetActivation })).toHaveCount(0)
   await expect(page.getByRole('button', { name: `Повторить запрос ${id}` })).toHaveCount(0)
   expect(attempts).toEqual([id, id])
   expect(await page.evaluate(token => document.body.textContent?.includes(token), token)).toBe(false)

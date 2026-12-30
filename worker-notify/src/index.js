@@ -1,8 +1,17 @@
 import demoPdf from '../../app/assets/demo-certificate.pdf'
+import privateMaterials from './private-materials.js'
 
 const confirmPath = '/v1/demo/confirm'
 const accessPath = '/v1/demo/access'
 const certificatePath = '/v1/demo/certificate'
+const giftPath = '/v1/gift/'
+const giftAssetPath = /^\/v1\/gift\/([0-9a-f-]{36})\/(preview|certificate)$/
+const sessionLifetime = 30 * 60_000
+const giftAssets = {
+  preview: { data: privateMaterials.preview, type: 'image/png' },
+  certificate: { data: privateMaterials.certificate, type: 'application/pdf', filename: 'ROOM27-CERTIFICATE.pdf' },
+}
+const giftFilesAvailable = Object.values(giftAssets).every(asset => asset.data?.byteLength > 0)
 const tokenFormat = /^Bearer ([A-Za-z0-9_-]{43})$/
 const digestFormat = /^[0-9a-f]{64}$/
 const playthroughIdFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -30,13 +39,18 @@ const reserveNotificationSql = `
   ON CONFLICT(playthrough_id) DO NOTHING
   RETURNING playthrough_id`
 
-function reply(status, code, origin, headers, delivery) {
-  const responseHeaders = new Headers(headers)
-  responseHeaders.set('Cache-Control', 'no-store')
-  responseHeaders.set('Vary', 'Origin')
-  if (origin) responseHeaders.set('Access-Control-Allow-Origin', origin)
-  return code ? Response.json(delivery ? { status: code, delivery } : { status: code }, { status, headers: responseHeaders })
-    : new Response(null, { status, headers: responseHeaders })
+function responseHeaders(origin, init) {
+  const headers = new Headers(init)
+  if (!headers.has('Cache-Control')) headers.set('Cache-Control', 'no-store')
+  headers.set('Vary', 'Origin')
+  if (origin) headers.set('Access-Control-Allow-Origin', origin)
+  return headers
+}
+
+function reply(status, code, origin, extraHeaders, delivery) {
+  const headers = responseHeaders(origin, extraHeaders)
+  return code ? Response.json(delivery ? { status: code, delivery } : { status: code }, { status, headers })
+    : new Response(null, { status, headers })
 }
 
 function demoCertificate(request) {
@@ -57,10 +71,18 @@ function confirmationReply(status, code, origin, playthroughId, headers, deliver
   return reply(status, code, origin, headers, delivery)
 }
 
+function bearer(request) {
+  return tokenFormat.exec(request.headers.get('Authorization') ?? '')?.[1]
+}
+
+function tokenDigest(token) {
+  return crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+}
+
 async function authorized(request, expectedDigest) {
-  const token = tokenFormat.exec(request.headers.get('Authorization') ?? '')?.[1]
+  const token = bearer(request)
   if (!token || !digestFormat.test(expectedDigest ?? '')) return false
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
+  const digest = await tokenDigest(token)
   return crypto.subtle.timingSafeEqual(digest, Uint8Array.fromHex(expectedDigest))
 }
 
@@ -84,8 +106,11 @@ async function readConfirmation(request) {
   return { error: 400, code: 'invalid_confirmation' }
 }
 
-async function sendTelegram(env, confirmedAt) {
-  const text = `🧪 ROOM 27 — TEST\n\n🎁 Получение демосертификата подтверждено.\nТестовое прохождение завершено.\n\n${moscowTime.format(confirmedAt)} (Москва)`
+async function sendTelegram(env, confirmedAt, personal) {
+  const message = personal
+    ? '🎁 ROOM 27\n\nПолучатель подтвердил получение подарка.'
+    : '🧪 ROOM 27 — TEST\n\n🎁 Получение демосертификата подтверждено.\nТестовое прохождение завершено.'
+  const text = `${message}\n\n${moscowTime.format(confirmedAt)} (Москва)`
   try {
     const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
       method: 'POST',
@@ -105,14 +130,156 @@ async function sendTelegram(env, confirmedAt) {
   return { status: 'uncertain' }
 }
 
-async function deliverAndRecord(env, playthroughId, confirmedAt) {
-  const { status, messageId, errorCode } = await sendTelegram(env, confirmedAt)
+async function deliverAndRecord(env, playthroughId, confirmedAt, personal = false) {
+  const { status, messageId, errorCode } = await sendTelegram(env, confirmedAt, personal)
+  const table = personal ? 'room27_gift_issues' : 'room27_demo_notifications'
   await env.DB.prepare(`
-    UPDATE room27_demo_notifications SET status = ?1, finished_at = ?2,
+    UPDATE ${table} SET status = ?1, finished_at = ?2,
       telegram_message_id = ?3, telegram_error_code = ?4
     WHERE playthrough_id = ?5 AND status = 'sending'`
   ).bind(status, Date.now(), messageId ?? null, errorCode ?? null, playthroughId).run()
   return status
+}
+
+function telegramConfigured(env) {
+  return /^\d+:[A-Za-z0-9_-]+$/.test(env.TELEGRAM_BOT_TOKEN ?? '') && !!env.TELEGRAM_CHAT_ID
+}
+
+function corsPreflight(origin, methods) {
+  return reply(204, null, origin, {
+    'Access-Control-Allow-Methods': methods,
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Max-Age': '600',
+  })
+}
+
+async function giftRateLimit(env, inviteId, action, limit, now, origin) {
+  const minute = Math.floor(now / minuteMs)
+  const counted = await env.DB.prepare(`
+    INSERT INTO room27_gift_rate_limit (invite_id, action, minute, requests)
+    VALUES (?1, ?2, ?3, 1)
+    ON CONFLICT(invite_id, action) DO UPDATE SET
+      requests = CASE WHEN minute = excluded.minute THEN requests + 1 ELSE 1 END,
+      minute = excluded.minute
+    WHERE minute < excluded.minute OR (minute = excluded.minute AND requests < ?4)
+    RETURNING requests
+  `).bind(inviteId, action, minute, limit).first()
+  if (!counted) return reply(429, 'rate_limited', origin, {
+    'Retry-After': String(Math.ceil((minuteMs - now % minuteMs) / 1000)),
+    'Access-Control-Expose-Headers': 'Retry-After',
+  })
+}
+
+async function giftAccess(env, digest, now, origin) {
+  const invite = await env.DB.prepare(`
+    SELECT id, expires_at FROM room27_gift_invites
+    WHERE token_sha256 = ?1 AND revoked_at IS NULL AND expires_at > ?2
+  `).bind(digest, now).first()
+  if (!invite) return reply(401, 'unauthorized', origin)
+  const limited = await giftRateLimit(env, invite.id, 'access', 12, now, origin)
+  if (limited) return limited
+  const session = crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true })
+  const sessionDigest = new Uint8Array(await tokenDigest(session)).toHex()
+  const expiresAt = Math.min(now + sessionLifetime, invite.expires_at)
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM room27_gift_sessions WHERE invite_id = ?1 AND expires_at <= ?2')
+      .bind(invite.id, now),
+    env.DB.prepare(`
+      INSERT INTO room27_gift_sessions (token_sha256, invite_id, invite_sha256, expires_at)
+      VALUES (?1, ?2, ?3, ?4)
+    `).bind(sessionDigest, invite.id, digest, expiresAt),
+  ])
+  return Response.json({ session, expiresAt, inviteId: invite.id }, {
+    headers: responseHeaders(origin),
+  })
+}
+
+async function giftIssue(env, inviteId, runKey, now, origin) {
+  const policy = env.GIFT_ISSUE_POLICY
+  if (!giftFilesAvailable || (policy !== 'per-playthrough' && policy !== 'once')) {
+    return reply(503, 'unavailable', origin)
+  }
+  const issueKey = policy === 'once' ? 'gift' : runKey
+  const [, issue] = await env.DB.batch([
+    env.DB.prepare(`
+      INSERT INTO room27_gift_issues (playthrough_id, invite_id, issue_key, issued_at)
+      VALUES (?1, ?2, ?3, ?4) ON CONFLICT(invite_id, issue_key) DO NOTHING
+    `).bind(crypto.randomUUID(), inviteId, issueKey, now),
+    env.DB.prepare(`
+      SELECT playthrough_id FROM room27_gift_issues WHERE invite_id = ?1 AND issue_key = ?2
+    `).bind(inviteId, issueKey),
+  ])
+  const playthroughId = issue.results[0].playthrough_id
+  return Response.json({ playthroughId }, { headers: responseHeaders(origin) })
+}
+
+async function giftAsset(env, inviteId, playthroughId, asset, origin) {
+  const grant = await env.DB.prepare(`
+    SELECT 1 FROM room27_gift_issues WHERE invite_id = ?1 AND playthrough_id = ?2
+  `).bind(inviteId, playthroughId).first()
+  if (!grant) return reply(404, 'not_found', origin)
+  if (!giftFilesAvailable) return reply(503, 'unavailable', origin)
+  const headers = responseHeaders(origin, {
+    'Cache-Control': 'private, no-store',
+    'Content-Type': asset.type,
+    'Content-Length': String(asset.data.byteLength),
+    'X-Content-Type-Options': 'nosniff',
+  })
+  if (asset.filename) headers.set('Content-Disposition', `attachment; filename="${asset.filename}"`)
+  return new Response(asset.data, { headers })
+}
+
+async function giftConfirm(env, ctx, inviteId, playthroughId, now, origin) {
+  if (!telegramConfigured(env)) return reply(503, 'unavailable', origin)
+  const reserved = await env.DB.prepare(`
+    UPDATE room27_gift_issues SET status = 'sending', confirmed_at = ?1
+    WHERE invite_id = ?2 AND playthrough_id = ?3 AND status IS NULL RETURNING playthrough_id
+  `).bind(now, inviteId, playthroughId).first()
+  if (!reserved) {
+    const grant = await env.DB.prepare(`
+      SELECT status FROM room27_gift_issues WHERE invite_id = ?1 AND playthrough_id = ?2
+    `).bind(inviteId, playthroughId).first()
+    if (!grant) return reply(404, 'not_found', origin)
+    return reply(200, 'duplicate', origin, undefined, grant.status ?? 'unknown')
+  }
+  const delivery = deliverAndRecord(env, playthroughId, now, true).catch(() => undefined)
+  ctx.waitUntil(delivery)
+  const status = await delivery
+  const http = status === 'sent' ? 200 : status ? 502 : 503
+  const code = status ?? 'unavailable'
+  console.log(JSON.stringify({ event: 'gift_confirmation', id: playthroughId, http, code }))
+  return reply(http, code, origin)
+}
+
+async function privateGift(request, env, ctx, path, origin) {
+  const action = path.slice(giftPath.length)
+  const asset = giftAssetPath.exec(path)
+  if (asset && !playthroughIdFormat.test(asset[1])) return reply(404, 'not_found', origin)
+  if (!asset && !['access', 'issue', 'confirm'].includes(action)) return reply(404, 'not_found', origin)
+  const method = asset ? 'GET' : 'POST'
+  if (request.method === 'OPTIONS' && request.headers.get('Access-Control-Request-Method') === method) {
+    return corsPreflight(origin, method)
+  }
+  if (request.method !== method) return reply(405, 'method_not_allowed', origin, { Allow: `${method}, OPTIONS` })
+  const token = bearer(request)
+  if (!token) return reply(401, 'unauthorized', origin)
+  const now = Date.now()
+  const digest = new Uint8Array(await tokenDigest(token)).toHex()
+  if (action === 'access') return giftAccess(env, digest, now, origin)
+  const session = await env.DB.prepare(`
+    SELECT i.id FROM room27_gift_sessions s JOIN room27_gift_invites i ON i.id = s.invite_id
+    WHERE s.token_sha256 = ?1 AND s.expires_at > ?2 AND i.expires_at > ?2
+      AND i.revoked_at IS NULL AND s.invite_sha256 = i.token_sha256
+  `).bind(digest, now).first()
+  if (!session) return reply(401, 'unauthorized', origin)
+  const limited = await giftRateLimit(env, session.id, asset ? 'asset' : action,
+    asset ? 30 : action === 'confirm' ? requestsPerMinute : 12, now, origin)
+  if (limited) return limited
+  if (asset) return giftAsset(env, session.id, asset[1], giftAssets[asset[2]], origin)
+  const { playthroughId, error, code } = await readConfirmation(request)
+  if (error) return reply(error, code, origin)
+  if (action === 'issue') return giftIssue(env, session.id, playthroughId, now, origin)
+  return giftConfirm(env, ctx, session.id, playthroughId, now, origin)
 }
 
 export default {
@@ -121,16 +288,20 @@ export default {
     const origin = request.headers.get('Origin')
     if (url.search) return reply(404, 'not_found')
     if (url.pathname === certificatePath) return demoCertificate(request)
+    if (url.pathname.startsWith(giftPath)) {
+      if (!origin || origin !== env.ALLOWED_ORIGIN) return reply(403, 'origin_forbidden')
+      try {
+        return await privateGift(request, env, ctx, url.pathname, origin)
+      } catch {
+        return reply(503, 'unavailable', origin)
+      }
+    }
     const confirming = url.pathname === confirmPath
     if (!confirming && url.pathname !== accessPath) return reply(404, 'not_found')
     const respond = confirming ? confirmationReply : reply
     if (!origin || origin !== env.ALLOWED_ORIGIN) return respond(403, 'origin_forbidden')
     if (request.method === 'OPTIONS' && request.headers.get('Access-Control-Request-Method') === 'POST') {
-      return reply(204, null, origin, {
-        'Access-Control-Allow-Methods': 'POST',
-        'Access-Control-Allow-Headers': 'Authorization, Content-Type',
-        'Access-Control-Max-Age': '600',
-      })
+      return corsPreflight(origin, 'POST')
     }
     if (request.method !== 'POST') return reply(405, 'method_not_allowed', origin, { Allow: 'POST, OPTIONS' })
 
@@ -138,7 +309,7 @@ export default {
     try {
       if (!await authorized(request, env.ROOM27_TEST_TOKEN_SHA256)) return respond(401, 'unauthorized', origin)
       if (!confirming) return reply(204, null, origin)
-      if (!/^\d+:[A-Za-z0-9_-]+$/.test(env.TELEGRAM_BOT_TOKEN ?? '') || !env.TELEGRAM_CHAT_ID) {
+      if (!telegramConfigured(env)) {
         return confirmationReply(503, 'unavailable', origin)
       }
 

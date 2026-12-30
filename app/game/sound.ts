@@ -18,16 +18,24 @@ const volume: Record<Track, number> = { ambience: 0.03, reveal: 0.55 }
 const quietAmbienceVolume = 0.005
 const ambienceFadeSeconds = 0.55
 const muteKey = 'room27:audio-muted:v1'
+const legacySoundKey = 'room27:sound:v1'
 const silentPulse = 'data:audio/wav;base64,UklGRkQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='
 
 const effectVolume: Record<Effect, number> = { deskBell: .47, doorOpen: .41, doorClose: .37, safeUnlock: .46, catReject: .44, catPurr: .42 }
 
 let context: AudioContext | undefined
 let resumeRequest: Promise<boolean> | undefined
+let cancelResume: (() => void) | undefined
+let stalledContext: AudioContext | undefined
+let suspending: AudioContext | undefined
+let silentSource: AudioBufferSourceNode | undefined
 let reportFailure: (() => void) | undefined
 let muted = false
+let preferenceKey = muteKey
+let preferenceInSession = false
 let mediaPrimer: HTMLAudioElement | undefined
 let mediaPrimed = false
+let mediaPriming = false
 let diagnosticListener: (() => void) | undefined
 let lastResult = 'idle'
 const errors: string[] = []
@@ -63,14 +71,26 @@ function recordError(stage: string, error: unknown) {
   diagnosticListener?.()
 }
 
-export function loadAudioMute() {
-  try { muted = localStorage.getItem(muteKey) === '1' } catch { /* Storage is optional. */ }
+export function loadAudioMute(personalScope?: string, qa = false) {
+  preferenceInSession = qa
+  preferenceKey = qa ? `${muteKey}:qa` : personalScope ? `${muteKey}:${personalScope}` : muteKey
+  try {
+    const storage = preferenceInSession ? sessionStorage : localStorage
+    const saved = storage.getItem(preferenceKey)
+    const preference = saved ?? localStorage.getItem(muteKey)
+    if (preference === '1' || preference === '0') muted = preference === '1'
+    else muted = localStorage.getItem(legacySoundKey) === '0'
+    if (saved === null && preferenceKey !== muteKey) storage.setItem(preferenceKey, muted ? '1' : '0')
+  } catch { /* Storage is optional. */ }
   return muted
 }
 
 export function setAudioMute(value: boolean) {
   muted = value
-  try { localStorage.setItem(muteKey, value ? '1' : '0') } catch { /* Keep the tab preference. */ }
+  try {
+    const storage = preferenceInSession ? sessionStorage : localStorage
+    storage.setItem(preferenceKey, value ? '1' : '0')
+  } catch { /* Keep the tab preference. */ }
   if (value) {
     stopSound()
     stopEffects()
@@ -84,12 +104,15 @@ export function setAudioMute(value: boolean) {
 function primeMobileMedia() {
   const { userAgent, maxTouchPoints } = navigator
   const appleTouch = /iPhone|iPad|iPod/i.test(userAgent) || (/Macintosh/i.test(userAgent) && maxTouchPoints > 1)
-  if (!appleTouch || mediaPrimed) return
+  if (!appleTouch || mediaPrimed || mediaPriming) return
   try {
     mediaPrimer ??= new Audio(silentPulse)
     // The media call and Web Audio resume both run inside the same trusted gesture.
+    mediaPriming = true
     void mediaPrimer.play().then(() => { mediaPrimed = true }, error => recordError('HTMLAudioElement.play', error))
+      .finally(() => { mediaPriming = false })
   } catch (error) {
+    mediaPriming = false
     recordError('HTMLAudioElement.play', error)
   }
 }
@@ -126,17 +149,27 @@ function loadTrack(audio: AudioContext, track: keyof typeof soundFiles) {
     })
 }
 
-export function unlockSound(onFailure: () => void, retry = false) {
+function cancelSoundResume() {
+  const cancel = cancelResume
+  resumeRequest = undefined
+  cancelResume = undefined
+  cancel?.()
+}
+
+export function unlockSound(onFailure: () => void) {
   if (muted) return Promise.resolve(false)
   reportFailure = onFailure
+  cancelSoundResume()
   try {
-    if (retry && context) {
+    if (context && (context.state === 'closed' || (stalledContext === context && context.state === 'running'))) {
       stopSound()
       stopEffects()
       stopBells()
       if (context.state !== 'closed') void context.close().catch(error => recordError('AudioContext.close', error))
       context = undefined
-      resumeRequest = undefined
+      stalledContext = undefined
+      silentSource?.disconnect()
+      silentSource = undefined
     }
 
     const Audio = globalThis.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
@@ -147,13 +180,17 @@ export function unlockSound(onFailure: () => void, retry = false) {
     if (created) audio.addEventListener('statechange', () => {
       if (context === audio) diagnosticListener?.()
     })
-    if (created || audio.state !== 'running') {
+    if ((created || audio.state !== 'running') && !silentSource) {
       // Start a silent buffer inside the gesture, including in WebKit webviews.
       const source = audio.createBufferSource()
       source.buffer = audio.createBuffer(1, 1, audio.sampleRate)
       source.connect(audio.destination)
-      source.onended = () => source.disconnect()
+      source.onended = () => {
+        source.disconnect()
+        if (silentSource === source) silentSource = undefined
+      }
       source.start()
+      silentSource = source
     }
     const running = resumeSound()
     primeMobileMedia()
@@ -175,13 +212,20 @@ export function resumeSound(): Promise<boolean> {
   const request = new Promise<boolean>(resolve => {
     let settled = false
     let probe: ReturnType<typeof setTimeout> | undefined
-    const timeout = setTimeout(() => finish(false, 'Playback never became ready'), 1200)
+    let clockStart: number | undefined
+    const timeout = setTimeout(() => {
+      if (context === audio && resumeRequest === request && isRunning(audio)
+        && clockStart !== undefined && audio.currentTime <= clockStart) stalledContext = audio
+      finish(false, 'Playback never became ready')
+    }, 1200)
+    cancelResume = () => finish(false)
     function finish(running: boolean, error?: unknown) {
       if (settled) return
       settled = true
       clearTimeout(timeout)
       clearTimeout(probe)
       if (context === audio && resumeRequest === request) {
+        if (running) stalledContext = undefined
         lastResult = running ? 'running' : 'failed'
         if (error) recordError('AudioContext.resume', error)
         else diagnosticListener?.()
@@ -190,6 +234,7 @@ export function resumeSound(): Promise<boolean> {
     }
     function checkClock() {
       const start = audio.currentTime
+      clockStart = start
       // Some iOS interruptions leave state at "running" while the clock is frozen.
       function sample() {
         if (context !== audio || resumeRequest !== request || muted) return finish(false)
@@ -207,14 +252,22 @@ export function resumeSound(): Promise<boolean> {
   resumeRequest = request
   diagnosticListener?.()
   void request.then(() => {
-    if (resumeRequest === request) resumeRequest = undefined
+    if (resumeRequest === request) {
+      resumeRequest = undefined
+      cancelResume = undefined
+    }
   })
   return request
 }
 
 export function suspendSound() {
-  resumeRequest = undefined
-  if (context?.state === 'running') void context.suspend().catch(error => recordError('AudioContext.suspend', error))
+  cancelSoundResume()
+  const audio = context
+  if (audio?.state !== 'running' || suspending === audio) return
+  suspending = audio
+  void audio.suspend().catch(error => recordError('AudioContext.suspend', error)).finally(() => {
+    if (suspending === audio) suspending = undefined
+  })
 }
 
 export function soundNeedsResume() {

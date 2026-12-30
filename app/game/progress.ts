@@ -30,6 +30,8 @@ export interface Progress {
   heardPhrase: boolean
   giftOpened: boolean
   downloadStarted: boolean
+  giftIssueId?: string
+  giftConfirmed?: boolean
   certificateOpen?: boolean
   certificateAcknowledgementUntil?: number
   readCopy: ReadableCopy[]
@@ -65,10 +67,10 @@ function validPlateShares(value: PlateShares | undefined): value is PlateShares 
     && Math.abs(shares.reduce((total, share) => total + share, 0) - 1) < tolerance
 }
 
-export function readProgress(qa = false): Progress {
+export function readProgress(qa = false, personalKey?: string): Progress {
   const defaults = newProgress()
   try {
-    const saved: unknown = JSON.parse((qa ? sessionStorage.getItem(qaProgressKey) : localStorage.getItem(progressKey)) ?? 'null')
+    const saved: unknown = JSON.parse((qa ? sessionStorage.getItem(qaProgressKey) : localStorage.getItem(personalKey ?? progressKey)) ?? 'null')
     if (!saved || typeof saved !== 'object' || !('step' in saved) || !steps.some(step => step === saved.step)) return defaults
     const data = saved as Partial<Progress> & { version?: number }
     let step = saved.step as Step
@@ -101,6 +103,8 @@ export function readProgress(qa = false): Progress {
     const currentLayout = version === 4 || version === 3
     const validRings = currentLayout && step === 'corridor' && Array.isArray(data.rings) && data.rings.length === 3
       && data.rings.every(value => Number.isInteger(value) && value >= 0 && value <= 3) && data.rings.some(value => value !== 0)
+    const giftIssueId = personalKey && step === 'reveal' && data.giftOpened === true
+      && typeof data.giftIssueId === 'string' && playthroughIdPattern.test(data.giftIssueId) ? data.giftIssueId : undefined
     return {
       ...defaults, step,
       playthroughId: typeof data.playthroughId === 'string' && playthroughIdPattern.test(data.playthroughId) ? data.playthroughId : defaults.playthroughId,
@@ -115,6 +119,8 @@ export function readProgress(qa = false): Progress {
       heardPhrase: step === 'bells' && data.heardPhrase === true,
       giftOpened: step === 'reveal' && data.giftOpened === true,
       downloadStarted: step === 'reveal' && data.giftOpened === true && data.downloadStarted === true,
+      giftIssueId,
+      giftConfirmed: giftIssueId && data.downloadStarted === true && data.giftConfirmed === true ? true : undefined,
       certificateOpen: step === 'reveal' && data.giftOpened === true && data.certificateOpen === true,
       certificateAcknowledgementUntil: Number.isFinite(data.certificateAcknowledgementUntil) ? data.certificateAcknowledgementUntil : undefined,
       readCopy: Array.isArray(data.readCopy) ? readableCopy.filter(id => data.readCopy!.includes(id)) : [],
@@ -128,10 +134,10 @@ export function readProgress(qa = false): Progress {
   }
 }
 
-export function saveProgress(progress: Progress, qa = false) {
+export function saveProgress(progress: Progress, qa = false, personalKey?: string) {
   try {
     if (qa) sessionStorage.setItem(qaProgressKey, JSON.stringify(progress))
-    else localStorage.setItem(progressKey, JSON.stringify(progress))
+    else localStorage.setItem(personalKey ?? progressKey, JSON.stringify(progress))
   } catch {
     // The current playthrough still works when browser storage is unavailable.
   }

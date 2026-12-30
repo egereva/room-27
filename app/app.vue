@@ -16,7 +16,8 @@ import Typewriter from './components/Typewriter.vue'
 import { useAssistClock } from './game/assistClock'
 import type { AssistPuzzle } from './game/assistClock'
 import { useDemoNotifications } from './game/demoNotifications'
-import { demoCertificateName, demoCertificateStage, demoClaimKey, demoCode, giftService, prepareDemoCertificate, qaGiftService } from './game/gift'
+import { personalGift } from './game/personalGift'
+import { demoCertificateStage, demoClaimKey, demoCode, giftService, prepareDemoCertificate, qaGiftService } from './game/gift'
 import { fragmentSteps, newProgress, readProgress, saveProgress, steps } from './game/progress'
 import type { ReadableCopy, Step, StoryCopy } from './game/progress'
 import { bellPhrase, orders, shuffledOrder, stars, treats } from './game/puzzles'
@@ -30,7 +31,6 @@ import type { Effect } from './game/sound'
 import openSafeArt from '../ROOM27-playtest-upgrade/assets/open-safe.png?url'
 import trayArt from '../ROOM27-final-upgrade/assets/treat-tray.png?url'
 import certificatePreview from './assets/demo-certificate.png?url'
-import certificatePdf from './assets/demo-certificate.pdf?url'
 import giftSheet from './assets/newyear/gift-box-states.png?url'
 
 type Panel = OrderKind | 'reward' | 'lock' | 'tray' | 'atlas' | 'papers' | 'container' | 'open-safe' | 'personal' | 'fragments' | 'settings' | 'gift' | 'certificate' | 'acknowledgement' | 'completion'
@@ -47,8 +47,13 @@ const soundButtonLabel = computed(() => audioStatus.value === 'ready' ? texts.ui
   : audioStatus.value === 'starting' ? texts.ui.soundStarting : texts.ui.soundRetry)
 const telegramBrowser = ref(false)
 const openingGift = ref(false)
-const demoMode = giftService.mode === 'demo'
 const { room27NotifyUrl, room27Build } = useRuntimeConfig().public
+const privateGift = personalGift(room27NotifyUrl)
+const personalRequested = ref(false)
+const personalChecking = ref(false)
+const personalInput = ref('')
+let personalProgressKey: string | undefined
+const demoMode = computed(() => !personalRequested.value)
 const notifications = useDemoNotifications(room27NotifyUrl)
 const { authorized: notificationAuthorized, retryable: retryableNotifications } = notifications
 const notificationEvent = computed(() => notifications.eventFor(progress.value.playthroughId))
@@ -57,11 +62,11 @@ const qaChecking = ref(false)
 const qaError = ref(false)
 const qaInput = ref('')
 const activeGiftService = computed(() => qaRequested.value ? qaGiftService : giftService)
-const certificateStage = computed(() => demoMode
-  ? demoCertificateStage(progress.value.downloadStarted, claimed.value)
-  : claimed.value ? 'complete' : 'unavailable')
+const certificateStage = computed(() => demoCertificateStage(progress.value.downloadStarted,
+  personalRequested.value ? progress.value.giftConfirmed === true : claimed.value))
 const certificateFile = shallowRef<File>()
 const certificateDownload = ref('')
+const privatePreview = ref('')
 const shareUnavailable = ref(false)
 const downloadLoading = ref(false)
 const downloadError = ref(false)
@@ -111,6 +116,7 @@ const roomWave = ref(false)
 let origin: HTMLElement | null = null
 let audioAttempt = 0
 let audioActivation: Promise<boolean> | undefined
+let wakingAudio = false
 let revealSoundPending = false
 let noticeTimer: ReturnType<typeof setTimeout> | undefined
 let moveTimer: ReturnType<typeof setTimeout> | undefined
@@ -141,7 +147,7 @@ const activeAssistPuzzle = computed<AssistPuzzle | null>(() => {
   const kind = panel.value
   const step = progress.value.step
   if (kind === 'entry' || kind === 'terminal' || kind === 'lock' || kind === 'atlas' || kind === 'personal') {
-    return step === assistSteps[kind] && (kind !== 'personal' || demoMode) ? kind : null
+    return step === assistSteps[kind] && (kind !== 'personal' || demoMode.value) ? kind : null
   }
   return !kind && step === 'bells' && progress.value.bellCount < bellPhrase.length ? 'bells' : null
 })
@@ -233,7 +239,7 @@ const snow = Array.from({ length: 22 }, (_, index) => ({
 }))
 
 watch(progress, value => {
-  if (ready.value) saveProgress(value, qaRequested.value)
+  if (ready.value) saveProgress(value, qaRequested.value, personalProgressKey)
 }, { deep: true, flush: 'sync' })
 watch(() => progress.value.step, armFridgeLight)
 watch(sceneId, scene => setAmbienceQuiet(scene === 'bells'), { flush: 'sync' })
@@ -242,23 +248,27 @@ watch([ready, sceneId], ([active, scene]) => {
 })
 
 function refreshClaim(event: StorageEvent) {
-  if (!qaRequested.value && (event.key === demoClaimKey || event.key === null)) {
+  if (demoMode.value && !qaRequested.value && (event.key === demoClaimKey || event.key === null)) {
     void giftService.isClaimed().then(value => { claimed.value = value })
   }
 }
 
 onMounted(() => {
   const search = new URLSearchParams(location.search)
-  qaRequested.value = demoMode && search.get('qa') === '1'
-  notifications.initialize(qaRequested.value)
+  personalRequested.value = privateGift.initialize()
+  qaRequested.value = demoMode.value && search.get('qa') === '1'
+  if (demoMode.value) notifications.initialize(qaRequested.value)
   telegramBrowser.value = /Telegram/i.test(navigator.userAgent)
-  developer.value = demoMode && (qaRequested.value || search.get('dev') === '1')
+  developer.value = demoMode.value && (qaRequested.value || search.get('dev') === '1')
   window.addEventListener('storage', refreshClaim)
   document.addEventListener('visibilitychange', updateAudioVisibility)
   window.addEventListener('focus', updateAudioVisibility)
   window.addEventListener('pageshow', updateAudioVisibility)
   window.addEventListener('pagehide', pauseAudio)
-  if (qaRequested.value) {
+  if (personalRequested.value) {
+    window.addEventListener('online', privateGift.resume)
+    void unlockPersonal()
+  } else if (qaRequested.value) {
     if (notificationAuthorized.value) void unlockQa()
   } else {
     window.addEventListener('online', notifications.resumeNetwork)
@@ -285,17 +295,33 @@ async function unlockQa(pasted?: string) {
   }
 }
 
+async function unlockPersonal() {
+  if (personalChecking.value || ready.value) return
+  const pasted = personalInput.value
+  personalInput.value = ''
+  if (pasted && !privateGift.paste(pasted)) return
+  personalChecking.value = true
+  try {
+    const { inviteId } = await privateGift.session()
+    personalProgressKey = `room27:personal-progress:v1:${inviteId}`
+    await restoreGame()
+    privateGift.resume()
+  } catch { /* Keep the invitation available for another attempt. */ }
+  finally { personalChecking.value = false }
+}
+
 async function restoreGame() {
-  const saved = readProgress(qaRequested.value)
+  const saved = readProgress(qaRequested.value, personalProgressKey)
   progress.value = qaRequested.value && saved.step !== 'reveal' ? freshProgress() : saved
-  saveProgress(progress.value, qaRequested.value)
-  audioMuted.value = loadAudioMute()
+  saveProgress(progress.value, qaRequested.value, personalProgressKey)
+  audioMuted.value = loadAudioMute(personalProgressKey, qaRequested.value)
+  if (saved.step === 'intro') resetRunAudioMute()
   audioStatus.value = audioMuted.value ? 'muted' : intro.value ? 'idle' : 'retry'
   observeAudioDiagnostics(() => {
     audioDiagnostics.value = getAudioDiagnostics()
     if (audioStatus.value === 'ready' && soundNeedsResume() && !document.hidden) audioStatus.value = 'retry'
   })
-  claimed.value = await activeGiftService.value.isClaimed()
+  if (demoMode.value) claimed.value = await activeGiftService.value.isClaimed()
   ready.value = true
   if (progress.value.step === 'safe-open') open('open-safe')
   if (progress.value.step === 'personal' || progress.value.step === 'pass-open') open('personal')
@@ -317,6 +343,8 @@ async function restoreGame() {
 
 onBeforeUnmount(() => {
   window.removeEventListener('online', notifications.resumeNetwork)
+  window.removeEventListener('online', privateGift.resume)
+  privateGift.stop()
   window.removeEventListener('storage', refreshClaim)
   document.removeEventListener('visibilitychange', updateAudioVisibility)
   window.removeEventListener('focus', updateAudioVisibility)
@@ -324,9 +352,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('pagehide', pauseAudio)
   observeAudioDiagnostics(undefined)
   audioAttempt++
+  suspendSound()
   clearSceneTimers()
-  downloadRequest?.abort()
-  if (certificateDownload.value) URL.revokeObjectURL(certificateDownload.value)
+  resetPreparedCertificate()
   stopSound()
   stopEffects()
 })
@@ -336,23 +364,23 @@ function startAudio(event: Event) {
   if (event.target instanceof Element && event.target.closest('.sound-button, [data-audio-control]')) return
   if (event.type === 'pointerup' && (event as PointerEvent).pointerType === 'mouse') return
   if (event instanceof KeyboardEvent && (event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.key === 'Escape' || event.key === 'Tab')) return
-  if (audioActivation || (audioStatus.value === 'ready' && !soundNeedsResume())) return
-  void enableAudio(audioStarted.value && audioStatus.value === 'retry')
+  if (audioStatus.value === 'ready' && !soundNeedsResume()) return
+  void enableAudio()
 }
 
-function enableAudio(retry = false) {
+function enableAudio() {
   if (audioMuted.value) return Promise.resolve(false)
-  if (audioActivation) return audioActivation
+  if (audioActivation && !wakingAudio) return audioActivation
   audioStarted.value = true
   const attempt = ++audioAttempt
   audioStatus.value = 'starting'
   const running = unlockSound(() => {
     if (attempt === audioAttempt) audioStatus.value = 'retry'
-  }, retry)
+  })
   return finishAudioActivation(running, attempt)
 }
 
-function finishAudioActivation(running: Promise<boolean>, attempt: number) {
+function finishAudioActivation(running: Promise<boolean>, attempt: number, waking = false) {
   const activation = running.then(active => {
     if (attempt !== audioAttempt || document.hidden || audioMuted.value) return false
     if (!active) {
@@ -365,8 +393,12 @@ function finishAudioActivation(running: Promise<boolean>, attempt: number) {
     return true
   })
   audioActivation = activation
+  wakingAudio = waking
   void activation.then(() => {
-    if (audioActivation === activation) audioActivation = undefined
+    if (audioActivation === activation) {
+      audioActivation = undefined
+      wakingAudio = false
+    }
   })
   return activation
 }
@@ -380,12 +412,18 @@ function muteAudio() {
   setAudioMute(true)
 }
 
+function resetRunAudioMute() {
+  if (!audioMuted.value) return
+  audioMuted.value = false
+  setAudioMute(false)
+}
+
 function toggleAudio() {
   if (audioActivation) return
   if (audioStatus.value === 'ready' && !soundNeedsResume()) return muteAudio()
   audioMuted.value = false
   setAudioMute(false)
-  void enableAudio(audioStarted.value)
+  void enableAudio()
 }
 
 function pauseAudio() {
@@ -401,17 +439,19 @@ function updateAudioVisibility() {
   } else if (audioStarted.value && !audioMuted.value && !intro.value && !audioActivation) {
     if (audioStatus.value === 'ready' && !soundNeedsResume()) return
     audioStatus.value = 'starting'
-    void finishAudioActivation(resumeSound(), ++audioAttempt)
+    void finishAudioActivation(resumeSound(), ++audioAttempt, true)
   }
 }
 
 function prepareBellAudio() {
   if (audioMuted.value || (audioStatus.value === 'ready' && !soundNeedsResume())) return Promise.resolve(true)
-  return audioActivation ?? enableAudio(audioStarted.value && audioStatus.value === 'retry')
+  return enableAudio()
 }
 
 function startGame() {
-  if (!audioMuted.value) void enableAudio()
+  audioMuted.value = false
+  setAudioMute(false)
+  void enableAudio()
   resetAssist()
   go('street')
 }
@@ -770,8 +810,21 @@ function showReveal() {
 function startRevealSound(element: Element) {
   if (!revealSoundPending || element.getAttribute('data-scene') !== 'reveal') return
   revealSoundPending = false
-  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
-  playSound('reveal', reducedMotion ? revealBeatSeconds : 0)
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    playSound('reveal', revealBeatSeconds)
+    return
+  }
+  const blackout = document.getAnimations().find(animation => 'animationName' in animation && animation.animationName === 'reveal-blackout')
+  if (!blackout) {
+    playSound('reveal')
+    return
+  }
+  void blackout.ready.then(() => {
+    if (!element.isConnected || sceneId.value !== 'reveal' || !revealAnimation.value) return
+    // Vue's enter hook can precede the frame where the CSS timeline starts.
+    const elapsed = typeof blackout.startTime === 'number' ? (performance.now() - blackout.startTime) / 1000 : 0
+    playSound('reveal', Math.min(revealBeatSeconds, Math.max(0, elapsed)))
+  }, () => { /* The scene transition was cancelled. */ })
 }
 
 function submitCode() {
@@ -836,7 +889,7 @@ function showHint() {
       } else hint.value = (texts.feedback.atlasHints[Math.min(hintLevel.value - 1, 2)] ?? '')
       break
     case 'personal':
-      hint.value = demoMode && hintLevel.value > 1 ? texts.feedback.demoCode(demoCode) : texts.room.personalLock.hint
+      hint.value = demoMode.value && hintLevel.value > 1 ? texts.feedback.demoCode(demoCode) : texts.room.personalLock.hint
       break
   }
 }
@@ -896,7 +949,7 @@ function help() {
       input.value = 'Кассиопея'
       return submitCode()
     case 'personal':
-      if (!demoMode) return
+      if (!demoMode.value) return
       demoFill.value++
       hint.value = texts.feedback.demoFilled
       return
@@ -921,6 +974,7 @@ function openGift(event: MouseEvent) {
 function openCertificate() {
   progress.value.certificateOpen = true
   if (certificateStage.value === 'complete') {
+    if (personalRequested.value) void prepareCertificate()
     const remaining = (progress.value.certificateAcknowledgementUntil ?? 0) - Date.now()
     if (remaining > 0) showAcknowledgement(Math.min(remaining, acknowledgementDuration))
     else open('completion')
@@ -937,19 +991,48 @@ async function prepareCertificate() {
   const request = new AbortController()
   downloadRequest = request
   const timeout = setTimeout(() => request.abort(), 12000)
+  const run = progress.value
   try {
-    const file = await prepareDemoCertificate(certificatePdf, request.signal)
-    if (!request.signal.aborted) {
-      certificateDownload.value = URL.createObjectURL(new Blob([file], { type: 'application/octet-stream' }))
-      certificateFile.value = file
+    if (personalRequested.value) {
+      if (!run.playthroughId) throw new Error('Missing playthrough ID')
+      const { file, preview, playthroughId } = await privateGift.prepare(run.playthroughId, request.signal)
+      if (!request.signal.aborted) {
+        privatePreview.value = URL.createObjectURL(preview)
+        progress.value.giftIssueId = playthroughId
+        setCertificateFile(file)
+      }
+    } else {
+      const { default: source } = await import('./assets/demo-certificate.pdf?url')
+      const file = await prepareDemoCertificate(source, request.signal)
+      if (!request.signal.aborted) setCertificateFile(file)
     }
+    if (request.signal.aborted && downloadRequest === request) downloadError.value = true
   } catch {
-    downloadError.value = true
+    if (downloadRequest === request) downloadError.value = true
   } finally {
     clearTimeout(timeout)
-    downloadRequest = undefined
-    downloadLoading.value = false
+    if (downloadRequest === request) {
+      downloadRequest = undefined
+      downloadLoading.value = false
+    }
   }
+}
+
+function setCertificateFile(file: File) {
+  certificateDownload.value = URL.createObjectURL(new Blob([file], { type: 'application/octet-stream' }))
+  certificateFile.value = file
+}
+
+function resetPreparedCertificate() {
+  downloadRequest?.abort()
+  downloadRequest = undefined
+  if (certificateDownload.value) URL.revokeObjectURL(certificateDownload.value)
+  if (privatePreview.value) URL.revokeObjectURL(privatePreview.value)
+  certificateDownload.value = ''
+  privatePreview.value = ''
+  certificateFile.value = undefined
+  downloadLoading.value = false
+  downloadError.value = false
 }
 
 function markDownloadStarted() {
@@ -968,7 +1051,8 @@ function markDownloadStarted() {
 
 async function saveCertificate(event: MouseEvent) {
   const file = certificateFile.value
-  if (!event.isTrusted || sharing.value || working.value || certificateStage.value === 'complete') return
+  if (!event.isTrusted || sharing.value || working.value
+    || (certificateStage.value === 'complete' && !personalRequested.value)) return
   if (!file) {
     void prepareCertificate()
     return
@@ -983,7 +1067,7 @@ async function saveCertificate(event: MouseEvent) {
     }
     const attachment = document.createElement('a')
     attachment.href = certificateDownload.value
-    attachment.download = demoCertificateName
+    attachment.download = file.name
     attachment.target = frame.name
     frame.after(attachment)
     attachment.click()
@@ -1027,10 +1111,19 @@ function showAcknowledgement(duration: number) {
 
 async function confirmCertificate() {
   if (working.value || certificateStage.value !== 'pending') return
+  if (personalRequested.value) {
+    const id = progress.value.giftIssueId
+    if (!id) return
+    privateGift.confirm(id)
+    progress.value.giftConfirmed = true
+    progress.value.certificateAcknowledgementUntil = Date.now() + acknowledgementDuration
+    showAcknowledgement(acknowledgementDuration)
+    return
+  }
   const playthroughId = progress.value.playthroughId
   working.value = true
   feedback.value = ''
-  if (demoMode) void notifications.send(playthroughId)
+  void notifications.send(playthroughId)
   try {
     await activeGiftService.value.confirm()
     claimed.value = await activeGiftService.value.isClaimed()
@@ -1060,12 +1153,15 @@ async function restart(resetClaim = false) {
   audioAttempt++
   audioActivation = undefined
   audioStarted.value = false
-  audioStatus.value = audioMuted.value ? 'muted' : 'idle'
+  resetRunAudioMute()
+  audioStatus.value = 'idle'
   stopSound(true)
   stopEffects()
   clearSceneTimers()
-  if (resetClaim || demoMode) resetActivation()
+  if (demoMode.value) resetActivation()
+  else resetPreparedCertificate()
   progress.value = { ...freshProgress(), readCopy: !resetClaim && progress.value.readCopy.includes('note') ? ['note'] : [] }
+  if (qaRequested.value) void enableAudio()
   if (!qaRequested.value) resetAssist()
   revealAnimation.value = false
   feedPhase.value = undefined
@@ -1174,6 +1270,11 @@ async function restart(resetClaim = false) {
       <template v-if="panel === 'acknowledgement' || panel === 'completion'">
         <div v-if="panel === 'completion'" class="completion-stars" aria-hidden="true"><i v-for="star in 6" :key="star" /></div>
         <p id="dialog-title" class="completion-message" tabindex="-1" autofocus>{{ panelTitles[panel] }}</p>
+        <template v-if="panel === 'completion' && personalRequested">
+          <button type="button" class="quiet-button" :disabled="sharing || downloadLoading" @click="saveCertificate">Скачать ещё раз</button>
+          <iframe name="room27-certificate-download" title="Загрузка сертификата" sandbox="allow-downloads" hidden />
+          <p v-if="downloadError || feedback" class="inline-message" role="status">{{ feedback || texts.ui.downloadRetry }}</p>
+        </template>
       </template>
       <template v-else>
         <button v-if="!intro && panel !== 'certificate' && audioStatus === 'retry'" class="hud-button sound-button dialog-sound" type="button" :title="texts.ui.soundRetry" :aria-label="texts.ui.soundRetry" @click="toggleAudio">
@@ -1254,23 +1355,25 @@ async function restart(resetClaim = false) {
           <template #actions="{ done }">
             <div class="gift-actions">
               <button ref="certificateButton" class="primary-button typing-action" type="button" :disabled="!done" @click="openCertificate">{{ texts.finale.openCertificate }}</button>
-              <button type="button" class="restart-button" @click="restart()">{{ texts.finale.replay }}</button>
+              <button type="button" class="restart-button" data-audio-control @click="restart()">{{ texts.finale.replay }}</button>
             </div>
           </template>
         </Typewriter>
       </template>
       <template v-else-if="panel === 'certificate'">
         <template v-if="certificateStage === 'available'">
-          <div ref="certificateViewport" class="certificate-viewport" :class="{ 'certificate-zoomed': certificateZoom }" :tabindex="certificateZoom ? 0 : undefined" :aria-label="texts.ui.demoPreview">
-            <img :src="certificatePreview" width="1800" height="1200" :alt="texts.ui.demoPreview">
-          </div>
-          <button class="quiet-button certificate-zoom-button" type="button" :aria-pressed="certificateZoom" @click="toggleCertificateZoom">{{ certificateZoom ? texts.finale.zoomOut : texts.finale.zoomIn }}</button>
+          <template v-if="!personalRequested || privatePreview">
+            <div ref="certificateViewport" class="certificate-viewport" :class="{ 'certificate-zoomed': certificateZoom }" :tabindex="certificateZoom ? 0 : undefined" :aria-label="personalRequested ? 'Сертификат' : texts.ui.demoPreview">
+              <img :src="personalRequested ? privatePreview : certificatePreview" :width="personalRequested ? 961 : 1800" height="1200" :alt="personalRequested ? 'Подарочный сертификат на урок игры на барабанах' : texts.ui.demoPreview">
+            </div>
+            <button class="quiet-button certificate-zoom-button" type="button" :aria-pressed="certificateZoom" @click="toggleCertificateZoom">{{ certificateZoom ? texts.finale.zoomOut : texts.finale.zoomIn }}</button>
+          </template>
           <p class="gift-urgency">{{ texts.finale.urgency }}</p>
         </template>
         <div class="gift-actions">
           <button type="button" :class="certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :disabled="working || sharing || downloadLoading" @click="saveCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></button>
           <iframe name="room27-certificate-download" title="Загрузка сертификата" sandbox="allow-downloads" hidden />
-          <button v-if="certificateStage === 'pending'" ref="certificateConfirm" type="button" class="primary-button certificate-confirm" :disabled="working" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
+          <button v-if="certificateStage === 'pending'" ref="certificateConfirm" type="button" class="primary-button certificate-confirm" :disabled="working || (personalRequested && !progress.giftIssueId)" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
         </div>
         <p v-if="downloadError" class="inline-message" role="status">{{ texts.ui.downloadRetry }}</p>
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
@@ -1298,8 +1401,8 @@ async function restart(resetClaim = false) {
           <template v-if="qaRequested">
             <button v-for="event in retryableNotifications" :key="event.id" class="quiet-button" type="button" :disabled="!notificationAuthorized" @click="notifications.send(event.id)">Повторить запрос {{ event.id }}</button>
           </template>
-          <button class="quiet-button" type="button" :disabled="!claimed" @click="resetActivation">{{ texts.ui.resetActivation }}</button>
-          <button class="quiet-button" type="button" @click="restart(true)">{{ qaRequested ? 'Начать новый QA-тест' : texts.ui.reset }}</button>
+          <button v-if="!qaRequested && !notificationAuthorized" class="quiet-button" type="button" :disabled="!claimed" @click="resetActivation">{{ texts.ui.resetActivation }}</button>
+          <button class="quiet-button" type="button" data-audio-control @click="restart(true)">{{ qaRequested ? 'Начать новый QA-тест' : texts.ui.reset }}</button>
         </div>
       </template>
 
@@ -1315,6 +1418,16 @@ async function restart(resetClaim = false) {
     </GameDialog>
     <p v-if="!panel && telegramBrowser && audioStarted && audioStatus === 'retry'" class="sound-browser-hint sound-browser-hint-page" role="status">{{ texts.ui.soundBrowserHint }}</p>
   </div>
+  <main v-else-if="personalRequested" class="qa-gate">
+    <h1>ROOM 27</h1>
+    <p v-if="personalChecking" role="status">Открываем приглашение…</p>
+    <form v-else class="code-form" @submit.prevent="unlockPersonal">
+      <p role="status">Не получилось открыть приглашение. Проверь соединение или открой исходную ссылку.</p>
+      <label for="personal-link">Можно вставить ссылку-приглашение</label>
+      <input id="personal-link" v-model="personalInput" type="password" autocomplete="off" autocapitalize="off" :spellcheck="false">
+      <button class="primary-button" type="submit">Попробовать ещё раз</button>
+    </form>
+  </main>
   <main v-else-if="qaRequested" class="qa-gate">
     <h1>ROOM 27 · QA</h1>
     <p v-if="qaChecking" role="status">Проверяем тестовый доступ…</p>

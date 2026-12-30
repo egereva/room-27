@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page, TestInfo } from '@playwright/test'
 import { demoAttachment, useBrowserDownload } from './demo-attachment'
+import { mockPersonalGift } from './personal-gift'
 
 const door = (page: Page) => page.getByRole('button', { name: 'Входная дверь' })
 const cat = (page: Page) => page.getByRole('button', { name: 'Рыжий кот' })
@@ -101,8 +102,8 @@ async function finishBells(page: Page, prefix = 0) {
   await expect(page.getByRole('heading', { name: texts.finale.title })).toBeVisible()
 }
 
-async function checkCompletedTarget(page: Page, target: Locator, reply: string) {
-  const saved = () => page.evaluate(() => localStorage.getItem('room27:progress:v1'))
+async function checkCompletedTarget(page: Page, target: Locator, reply: string, key = 'room27:progress:v1') {
+  const saved = () => page.evaluate(key => localStorage.getItem(key), key)
   const before = await saved()
   await expect(target).toHaveClass(/hotspot-completed/)
   await expect(target.locator('.hotspot-mark')).toHaveCSS('animation-name', 'none')
@@ -162,8 +163,9 @@ async function pasteCode(page: Page, code: string) {
   }, code)
 }
 
-test('проходит весь маршрут, восстанавливает задачи и выдаёт демофайл', async ({ page, isMobile }, info) => {
+async function fullRoute(page: Page, isMobile: boolean, info: TestInfo, personal = false) {
   await useBrowserDownload(page)
+  const privateGift = personal ? await mockPersonalGift(page) : undefined
   test.setTimeout(95000)
   await page.clock.install()
   const errors: string[] = []
@@ -174,7 +176,7 @@ test('проходит весь маршрут, восстанавливает �
     const blockedClock = text === "Blocked script execution in 'about:blank' because the document's frame is sandboxed and the 'allow-scripts' permission is not set."
     if (message.type() === 'error' && !blockedClock) errors.push(text)
   })
-  await page.goto('./')
+  await page.goto(`./${privateGift?.fragment ?? ''}`)
   await expect(page.getByRole('heading', { name: 'ROOM 27' })).toBeVisible()
   await expect(button(page, texts.intro.start)).toBeEnabled()
   await expect(page.locator('.invitation .eyebrow')).toHaveText(texts.intro.date)
@@ -217,7 +219,7 @@ test('проходит весь маршрут, восстанавливает �
   await button(page, 'Ладно').click()
   await expect(page.locator('[data-scene=street]')).toBeVisible()
   await expect(door(page)).toHaveClass(/hotspot-guide/)
-  await checkCompletedTarget(page, entry, texts.completed.panel)
+  await checkCompletedTarget(page, entry, texts.completed.panel, privateGift?.progressKey)
   await showHiddenNumber(page, 1)
   await door(page).click()
 
@@ -269,8 +271,8 @@ test('проходит весь маршрут, восстанавливает �
   await screenshot(page, info, 'elevator-ready')
   await page.reload()
   await expect(receptionCat).toHaveAttribute('data-pose', 'right')
-  await checkCompletedTarget(page, terminal, texts.completed.terminal)
-  await checkCompletedTarget(page, button(page, 'Колокольчик на стойке'), texts.completed.terminal)
+  await checkCompletedTarget(page, terminal, texts.completed.terminal, privateGift?.progressKey)
+  await checkCompletedTarget(page, button(page, 'Колокольчик на стойке'), texts.completed.terminal, privateGift?.progressKey)
   await button(page, 'Лифт').click()
 
   await checkTargets(page, 'corridor')
@@ -296,7 +298,7 @@ test('проходит весь маршрут, восстанавливает �
   await button(page, 'Дай бог памяти').click()
   await expect(roomDoor).toHaveClass(/hotspot-guide/)
   await expect(page.locator('.cat-bubble')).toHaveText(texts.corridor.readyDoor)
-  await checkCompletedTarget(page, lock, texts.completed.lock)
+  await checkCompletedTarget(page, lock, texts.completed.lock, privateGift?.progressKey)
   await showHiddenNumber(page, 3)
   await roomDoor.click()
 
@@ -365,7 +367,7 @@ test('проходит весь маршрут, восстанавливает �
   await button(page, 'Ох уж эти олени').click()
   await expect(note).toHaveClass(/hotspot-guide/)
   await expect(safe).toHaveCount(0)
-  await checkCompletedTarget(page, atlas, texts.completed.atlas)
+  await checkCompletedTarget(page, atlas, texts.completed.atlas, privateGift?.progressKey)
   await showHiddenNumber(page, 4)
   await note.click()
   await expect(dialog(page).getByRole('listitem')).toHaveText(['✦Начни со звёзд', '◇Вернись к порогу', '◎Вспомни три кольца', '▣А деда оставь напоследок'])
@@ -412,14 +414,18 @@ test('проходит весь маршрут, восстанавливает �
   await hint(page).click()
   await expect(dialog(page)).toContainText('Эти цифры связаны с началом твоей истории.')
   await hint(page).click()
-  await expect(dialog(page)).toContainText('В демо используй 01012000')
+  if (personal) await expect(dialog(page)).not.toContainText('28041987')
+  else await expect(dialog(page)).toContainText('В демо используй 28041987')
   await wheels.first().press('ArrowRight')
   await expect(wheels.nth(1)).toBeFocused()
   await wheels.nth(1).press('ArrowUp')
   await expect(wheels.nth(1)).toHaveAttribute('aria-valuenow', '1')
   await screenshot(page, info, 'last-lock')
   await pasteCode(page, '01012000')
-  expect(await wheels.evaluateAll(items => items.map(item => item.getAttribute('aria-valuenow')).join(''))).toBe('01012000')
+  await button(page, 'Ну тук-тук что ли').click()
+  await expect(dialog(page)).toContainText(texts.feedback.personal)
+  await pasteCode(page, '28041987')
+  expect(await wheels.evaluateAll(items => items.map(item => item.getAttribute('aria-valuenow')).join(''))).toBe('28041987')
   await button(page, 'Ну тук-тук что ли').click()
   await expect(dialog(page)).toContainText(texts.room.personalLock.success)
   await button(page, 'А ну подвиньтесь').click()
@@ -438,6 +444,7 @@ test('проходит весь маршрут, восстанавливает �
   await expect(page.locator('.bell-progress .done')).toHaveCount(2)
   for (const id of bellOrder.slice(2)) await position(page, id).click()
   const certificateLink = demoAttachment(page)
+  expect(privateGift?.issues.size ?? 0).toBe(0)
   await expect(certificateLink).toHaveCount(0)
   await expect(button(page, 'Открыть подарок')).toBeEnabled()
   await expect(page.locator('[data-scene=reveal] .scene-cat img')).toHaveCount(1)
@@ -454,16 +461,25 @@ test('проходит весь маршрут, восстанавливает �
   const downloadEvent = page.waitForEvent('download')
   await certificateLink.click()
   const download = await downloadEvent
-  expect(download.suggestedFilename()).toBe('ROOM27-DEMO.pdf')
-  expect((await readFile(await download.path())).subarray(0, 5).toString()).toBe('%PDF-')
+  expect(download.suggestedFilename()).toBe(personal ? 'ROOM27-CERTIFICATE.pdf' : 'ROOM27-DEMO.pdf')
+  const downloaded = await readFile(await download.path())
+  if (privateGift) expect(downloaded.equals(privateGift.pdf)).toBe(true)
+  else expect(downloaded.subarray(0, 5).toString()).toBe('%PDF-')
   await expect(page.getByText(texts.finale.completion)).toHaveCount(0)
   await button(page, texts.ui.confirm).click()
   await expect(page.getByRole('dialog', { name: texts.finale.completion, exact: true })).toBeVisible()
   await page.reload()
   await expect(certificateLink).toHaveCount(0)
   await expect(page.getByRole('dialog', { name: texts.finale.completion, exact: true })).toBeVisible()
+  if (privateGift) await expect.poll(() => privateGift.confirmations).toEqual([...privateGift.issues.values()])
   expect(errors).toEqual([])
-})
+}
+
+test('проходит весь маршрут, восстанавливает задачи и выдаёт демофайл', ({ page, isMobile }, info) =>
+  fullRoute(page, isMobile, info))
+
+test('проходит весь маршрут по персональному приглашению', ({ page, isMobile }, info) =>
+  fullRoute(page, isMobile, info, true))
 
 test('возвращает демо-сертификат после нового прохода и использует статичные позы в reduced motion', async ({ page }) => {
   await useBrowserDownload(page)
@@ -525,7 +541,13 @@ test('возвращает демо-сертификат после нового
   await expect(dialog(page)).not.toContainText(/уже активирован/)
   await button(page, 'Ну тук-тук что ли').click()
   await expect(dialog(page)).toContainText(texts.feedback.personal)
-  await pasteCode(page, '01012000')
+  await useHelp(page)
+  await expect(dialog(page)).toContainText(texts.feedback.demoFilled)
+  const wheels = dialog(page).getByRole('spinbutton')
+  expect(await wheels.evaluateAll(items => items.map(item => item.getAttribute('aria-valuenow')).join(''))).toBe('28041987')
+  await pasteCode(page, '00000000')
+  for (const [index, digit] of Array.from('28041987').entries()) await wheels.nth(index).press(digit)
+  expect(await wheels.evaluateAll(items => items.map(item => item.getAttribute('aria-valuenow')).join(''))).toBe('28041987')
   await button(page, 'Ну тук-тук что ли').click()
   await button(page, 'А ну подвиньтесь').click()
   await expect(page.getByRole('heading', { name: texts.bells.title })).toBeVisible()

@@ -7,7 +7,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare'
 
 const migration = await readFile(new URL('../migrations/0001_room27_demo_notifications.sql', import.meta.url), 'utf8')
+const giftMigration = await readFile(new URL('../migrations/0002_room27_private_gift.sql', import.meta.url), 'utf8')
 const scriptPath = fileURLToPath(new URL('../src/index.js', import.meta.url))
+const materialsPath = fileURLToPath(new URL('../src/private-materials.js', import.meta.url))
 const modulesRoot = fileURLToPath(new URL('../../', import.meta.url))
 const certificatePath = fileURLToPath(new URL('../../app/assets/demo-certificate.pdf', import.meta.url))
 const origin = 'https://egereva.github.io'
@@ -15,13 +17,17 @@ const testChatId = '-123456'
 const testBotToken = '123456:mock-only'
 const confirmUrl = 'http://worker.test/v1/demo/confirm'
 
-async function setup(t, { migrate = true, bindings = {}, outboundService } = {}) {
+async function setup(t, { migrate = true, bindings = {}, outboundService, materials } = {}) {
   const token = randomBytes(32).toString('base64url')
   const replies = []
   let unexpectedRequests = 0
   const worker = new Miniflare(convertV4MiniflareOptions({
     modulesRoot,
-    modules: [{ type: 'ESModule', path: scriptPath }, { type: 'Data', path: certificatePath }],
+    modules: [
+      { type: 'ESModule', path: scriptPath },
+      { type: 'Data', path: certificatePath },
+      ...(materials ?? [{ type: 'ESModule', path: materialsPath }]),
+    ],
     compatibilityDate: '2026-12-17',
     d1Databases: { DB: 'room27-notify-test' },
     bindings: {
@@ -46,7 +52,7 @@ async function setup(t, { migrate = true, bindings = {}, outboundService } = {})
     assert.equal(replies.length, 0)
   })
   const db = await worker.getD1Database('DB')
-  const applyMigration = () => db.batch(migration.split(';').map(statement => statement.trim())
+  const applyMigration = (sql = migration) => db.batch(sql.split(';').map(statement => statement.trim())
     .filter(Boolean).map(statement => db.prepare(statement)))
   if (migrate) await applyMigration()
   const post = (playthroughId, init = {}) => worker.dispatchFetch(init.url ?? confirmUrl, {
@@ -63,6 +69,59 @@ async function setup(t, { migrate = true, bindings = {}, outboundService } = {})
   const notification = playthroughId => db.prepare('SELECT * FROM room27_demo_notifications WHERE playthrough_id = ?')
     .bind(playthroughId).first()
   return { worker, db, applyMigration, post, telegram, notification }
+}
+
+const digest = value => createHash('sha256').update(value).digest('hex')
+
+async function setupGift(t, { policy = 'per-playthrough', includeMaterials = true } = {}) {
+  const pdf = Buffer.from('%PDF-1.6\nroom27 disposable test document')
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uQAAAAASUVORK5CYII=', 'base64')
+  const materials = includeMaterials ? [
+    { type: 'ESModule', path: materialsPath, contents: `
+      import certificate from './private-certificate.pdf'
+      import preview from './private-preview.png'
+      export default { certificate, preview }
+    ` },
+    { type: 'Data', path: fileURLToPath(new URL('../src/private-certificate.pdf', import.meta.url)), contents: pdf },
+    { type: 'Data', path: fileURLToPath(new URL('../src/private-preview.png', import.meta.url)), contents: png },
+  ] : undefined
+  const fixture = await setup(t, { bindings: { GIFT_ISSUE_POLICY: policy }, materials })
+  const { worker, db, applyMigration } = fixture
+  await applyMigration(giftMigration)
+  async function createInvite() {
+    const token = randomBytes(32).toString('base64url')
+    const id = randomUUID()
+    await db.prepare('INSERT INTO room27_gift_invites (id, token_sha256, expires_at) VALUES (?, ?, ?)')
+      .bind(id, digest(token), Date.now() + 3600000).run()
+    return { token, id }
+  }
+  function call(path, credential, { method = 'POST', playthroughId, headers } = {}) {
+    return worker.dispatchFetch(`http://worker.test/v1/gift/${path}`, {
+      method,
+      headers: {
+        Origin: origin,
+        ...(credential && { Authorization: `Bearer ${credential}` }),
+        ...(playthroughId && { 'Content-Type': 'application/json' }),
+        ...headers,
+      },
+      body: playthroughId && JSON.stringify({ playthroughId }),
+    })
+  }
+  async function exchange(invitation) {
+    const response = await call('access', invitation.token)
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Cache-Control'), 'no-store')
+    const access = await response.json()
+    assert.equal(access.inviteId, invitation.id)
+    assert.match(access.session, /^[A-Za-z0-9_-]{43}$/)
+    return access.session
+  }
+  async function issue(session, playthroughId) {
+    const response = await call('issue', session, { playthroughId })
+    assert.equal(response.status, 200)
+    return (await response.json()).playthroughId
+  }
+  return { ...fixture, pdf, png, createInvite, call, exchange, issue }
 }
 
 async function status(response, code, bodyStatus, delivery) {
@@ -233,6 +292,111 @@ test('явный отказ Telegram и незавершённая резерв�
   await db.prepare("INSERT INTO room27_demo_notifications VALUES (?, 1, 'sending', NULL, NULL, NULL)").bind(pendingId).run()
   await status(await post(pendingId), 200, 'duplicate', 'sending')
   assert.equal((await notification(pendingId)).status, 'sending')
+})
+
+test('персональная выдача привязана к приглашению, сессии и записи D1', async t => {
+  const { worker, db, applyMigration, call, createInvite, exchange, issue, pdf, png } = await setupGift(t)
+  const owner = await createInvite()
+  await applyMigration(giftMigration)
+  const session = await exchange(owner)
+  const otherSession = await exchange(await createInvite())
+  const id = randomUUID()
+  await status(await worker.dispatchFetch('http://worker.test/private-certificate.pdf'), 404, 'not_found')
+  await status(await worker.dispatchFetch('http://worker.test/private-preview.png'), 404, 'not_found')
+  await status(await call(`${id}/preview`, undefined, { method: 'GET' }), 401, 'unauthorized')
+  await status(await call('confirm', session, { playthroughId: id }), 404, 'not_found')
+  await status(await call('access', session), 401, 'unauthorized')
+  await status(await call('issue', owner.token, { playthroughId: id }), 401, 'unauthorized')
+  await status(await call('issue', session, {
+    playthroughId: id, headers: { Origin: 'https://other.invalid' },
+  }), 403, 'origin_forbidden')
+  const preflight = await call(`${id}/certificate`, undefined, {
+    method: 'OPTIONS', headers: { 'Access-Control-Request-Method': 'GET' },
+  })
+  assert.equal(preflight.status, 204)
+  assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), origin)
+
+  const [first, repeated] = await Promise.all([issue(session, id), issue(session, id)])
+  assert.equal(first, repeated)
+  assert.notEqual(first, id)
+  assert.notEqual(await issue(otherSession, id), first)
+  await status(await call(`${first}/certificate`, otherSession, { method: 'GET' }), 404, 'not_found')
+  await status(await call('confirm', otherSession, { playthroughId: first }), 404, 'not_found')
+  for (const [asset, type, content] of [
+    ['certificate', 'application/pdf', pdf], ['preview', 'image/png', png],
+  ]) {
+    const response = await call(`${first}/${asset}`, session, { method: 'GET' })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('Content-Type'), type)
+    assert.equal(response.headers.get('Cache-Control'), 'private, no-store')
+    if (asset === 'certificate') assert.equal(response.headers.get('Content-Disposition'), 'attachment; filename="ROOM27-CERTIFICATE.pdf"')
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), content)
+  }
+  await db.prepare('UPDATE room27_gift_sessions SET expires_at = 0 WHERE token_sha256 = ?').bind(digest(session)).run()
+  await status(await call(`${first}/preview`, session, { method: 'GET' }), 401, 'unauthorized')
+  const renewed = await exchange(owner)
+  assert.equal(await issue(renewed, id), first)
+  await db.prepare('UPDATE room27_gift_invites SET revoked_at = ? WHERE id = ?').bind(Date.now(), owner.id).run()
+  await status(await call(`${first}/preview`, renewed, { method: 'GET' }), 401, 'unauthorized')
+  await status(await call('access', owner.token), 401, 'unauthorized')
+})
+
+test('персональное подтверждение атомарно и повтор не отправляет Telegram снова', async t => {
+  const { db, call, createInvite, exchange, issue, telegram } = await setupGift(t)
+  const session = await exchange(await createInvite())
+  const first = await issue(session, randomUUID())
+  const requests = []
+  telegram(async request => {
+    requests.push(await request.json())
+    await delay(120)
+    return Response.json({ ok: true, result: { message_id: 57 } })
+  })
+  const confirmation = playthroughId => call('confirm', session, { playthroughId })
+  const responses = await Promise.all([confirmation(first), confirmation(first), confirmation(first)])
+  assert.deepEqual((await Promise.all(responses.map(response => response.json()))).map(body => body.status).sort(),
+    ['duplicate', 'duplicate', 'sent'])
+  assert.equal(requests.length, 1)
+  assert.match(requests[0].text, /^🎁 ROOM 27\n/)
+  assert.equal(await db.prepare('SELECT telegram_message_id FROM room27_gift_issues WHERE playthrough_id = ?')
+    .bind(first).first('telegram_message_id'), 57)
+
+  const second = await issue(session, randomUUID())
+  assert.notEqual(second, first)
+  telegram(() => { throw new Error('Temporary interruption') })
+  await status(await confirmation(second), 502, 'uncertain')
+  await status(await confirmation(second), 200, 'duplicate', 'uncertain')
+  const limited = await confirmation(first)
+  await status(limited, 200, 'duplicate', 'sent')
+  const overLimit = await confirmation(first)
+  assert.equal(overLimit.status, 429)
+  assert.ok(Number(overLimit.headers.get('Retry-After')) > 0)
+  assert.equal(overLimit.headers.get('Access-Control-Expose-Headers'), 'Retry-After')
+})
+
+test('Worker без приватных модулей закрывает выдачу и сохраняет историю D1 и публичный демофайл', async t => {
+  const { worker, db, call, createInvite, exchange } = await setupGift(t, { includeMaterials: false })
+  const invite = await createInvite()
+  const session = await exchange(invite)
+  const previous = randomUUID()
+  await db.prepare(`
+    INSERT INTO room27_gift_issues (playthrough_id, invite_id, issue_key, issued_at, status)
+    VALUES (?, ?, ?, ?, 'sent')
+  `).bind(previous, invite.id, randomUUID(), Date.now()).run()
+  await status(await call(`${previous}/certificate`, session, { method: 'GET' }), 503, 'unavailable')
+  await status(await call(`${previous}/preview`, session, { method: 'GET' }), 503, 'unavailable')
+  await status(await call('issue', session, { playthroughId: randomUUID() }), 503, 'unavailable')
+  await status(await call('confirm', session, { playthroughId: previous }), 200, 'duplicate', 'sent')
+  assert.equal(await db.prepare('SELECT COUNT(*) AS count FROM room27_gift_issues').first('count'), 1)
+  const demo = await worker.dispatchFetch('http://worker.test/v1/demo/certificate')
+  assert.equal(demo.status, 200)
+  assert.deepEqual(Buffer.from(await demo.arrayBuffer()), await readFile(certificatePath))
+})
+
+test('будущая одноразовая политика сохраняет доступ к прежней выдаче', async t => {
+  const { createInvite, exchange, issue } = await setupGift(t, { policy: 'once' })
+  const invite = await createInvite()
+  const previous = await issue(await exchange(invite), randomUUID())
+  assert.equal(await issue(await exchange(invite), randomUUID()), previous)
 })
 
 test('при недоступной D1 запрос завершается контролируемой ошибкой', async t => {
