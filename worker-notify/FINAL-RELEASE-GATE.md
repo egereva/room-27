@@ -12,11 +12,12 @@ $env:ROOM27_PRIVATE_PREVIEW = '<закрытый путь к оригиналь�
 $evidence = '<существующий закрытый каталог вне клона>'
 $env:WRANGLER_WRITE_LOGS = 'false'
 $manifest = Join-Path $evidence 'certificate-sha256.json'
-if (Test-Path -LiteralPath $manifest) { throw 'Use the existing checksum manifest' }
-[ordered]@{
-  pdf = (Get-FileHash -LiteralPath $env:ROOM27_PRIVATE_PDF -Algorithm SHA256 -ErrorAction Stop).Hash
-  png = (Get-FileHash -LiteralPath $env:ROOM27_PRIVATE_PREVIEW -Algorithm SHA256 -ErrorAction Stop).Hash
-} | ConvertTo-Json | Set-Content -LiteralPath $manifest -Encoding utf8
+if (!(Test-Path -LiteralPath $manifest)) {
+  [ordered]@{
+    pdf = (Get-FileHash -LiteralPath $env:ROOM27_PRIVATE_PDF -Algorithm SHA256 -ErrorAction Stop).Hash
+    png = (Get-FileHash -LiteralPath $env:ROOM27_PRIVATE_PREVIEW -Algorithm SHA256 -ErrorAction Stop).Hash
+  } | ConvertTo-Json | Set-Content -LiteralPath $manifest -Encoding utf8
+}
 
 function Assert-Room27Hash($path, $expected) {
   if ($expected -notmatch '^[a-fA-F0-9]{64}$' -or
@@ -25,6 +26,8 @@ function Assert-Room27Hash($path, $expected) {
   }
 }
 $baseline = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+Assert-Room27Hash $env:ROOM27_PRIVATE_PDF $baseline.pdf
+Assert-Room27Hash $env:ROOM27_PRIVATE_PREVIEW $baseline.png
 ```
 
 Сверьте резервные копии через `Assert-Room27Hash` с `$baseline.pdf` и `$baseline.png`. Сохраните манифест вместе с резервной копией. Выполните [порядок первого развёртывания](README.md#контролируемое-развёртывание-после-согласования) с приглашением A. Приватный Worker публикуется `npm run deploy:private` после `npm run check:private-bundle`. Зафиксируйте SHA Pages, UUID версии, долю трафика и состояние Version URLs. Для всех версий с оригиналами ведите список полных UUID и адресов по формату Version URLs, включая известные алиасы. Учитывайте версии, создаваемые изменением секретов или настроек. Сохраняйте Version URLs выключенными. [Формат и настройки Version URLs](https://developers.cloudflare.com/workers/versions-and-deployments/version-urls/)
