@@ -8,6 +8,7 @@ import { convertV4MiniflareOptions, Miniflare, Response } from 'miniflare'
 
 const migration = await readFile(new URL('../migrations/0001_room27_demo_notifications.sql', import.meta.url), 'utf8')
 const giftMigration = await readFile(new URL('../migrations/0002_room27_private_gift.sql', import.meta.url), 'utf8')
+const policyMigration = await readFile(new URL('../migrations/0003_room27_invite_policy.sql', import.meta.url), 'utf8')
 const scriptPath = fileURLToPath(new URL('../src/index.js', import.meta.url))
 const materialsPath = fileURLToPath(new URL('../src/private-materials.js', import.meta.url))
 const modulesRoot = fileURLToPath(new URL('../../', import.meta.url))
@@ -85,14 +86,15 @@ async function setupGift(t, { policy = 'per-playthrough', includeMaterials = tru
     { type: 'Data', path: fileURLToPath(new URL('../src/private-certificate.pdf', import.meta.url)), contents: pdf },
     { type: 'Data', path: fileURLToPath(new URL('../src/private-preview.png', import.meta.url)), contents: png },
   ] : undefined
-  const fixture = await setup(t, { bindings: { GIFT_ISSUE_POLICY: policy }, materials })
+  const fixture = await setup(t, { materials })
   const { worker, db, applyMigration } = fixture
   await applyMigration(giftMigration)
-  async function createInvite() {
+  await applyMigration(policyMigration)
+  async function createInvite(invitePolicy = policy) {
     const token = randomBytes(32).toString('base64url')
     const id = randomUUID()
-    await db.prepare('INSERT INTO room27_gift_invites (id, token_sha256, expires_at) VALUES (?, ?, ?)')
-      .bind(id, digest(token), Date.now() + 3600000).run()
+    await db.prepare('INSERT INTO room27_gift_invites (id, token_sha256, expires_at, issue_policy) VALUES (?, ?, ?, ?)')
+      .bind(id, digest(token), Date.now() + 3600000, invitePolicy).run()
     return { token, id }
   }
   function call(path, credential, { method = 'POST', playthroughId, headers } = {}) {
@@ -137,6 +139,18 @@ test('миграция сохраняет существующие таблиц�
   const id = randomUUID()
   await db.prepare("INSERT INTO room27_demo_notifications VALUES (?, 1, 'sending', NULL, NULL, NULL)").bind(id).run()
   await applyMigration()
+  await applyMigration(giftMigration)
+  const inviteId = randomUUID()
+  const priorIssue = randomUUID()
+  await db.prepare('INSERT INTO room27_gift_invites (id, token_sha256, expires_at) VALUES (?, ?, ?)')
+    .bind(inviteId, digest(inviteId), 100).run()
+  await db.prepare(`INSERT INTO room27_gift_issues (playthrough_id, invite_id, issue_key, issued_at, confirmed_at, status)
+    VALUES (?, ?, ?, 1, 2, 'sent')`).bind(priorIssue, inviteId, priorIssue).run()
+  await applyMigration(policyMigration)
+  assert.equal(await db.prepare('SELECT issue_policy FROM room27_gift_invites WHERE id = ?')
+    .bind(inviteId).first('issue_policy'), 'per-playthrough')
+  assert.deepEqual(await db.prepare('SELECT confirmed_at, status FROM room27_gift_issues WHERE playthrough_id = ?')
+    .bind(priorIssue).first(), { confirmed_at: 2, status: 'sent' })
   assert.equal(await db.prepare('SELECT value FROM existing_data').first('value'), 'keep')
   assert.equal((await notification(id)).status, 'sending')
 })
@@ -363,7 +377,7 @@ test('персональное подтверждение атомарно и п
   const second = await issue(session, randomUUID())
   assert.notEqual(second, first)
   telegram(() => { throw new Error('Temporary interruption') })
-  await status(await confirmation(second), 502, 'uncertain')
+  await status(await confirmation(second), 200, 'confirmed', 'uncertain')
   await status(await confirmation(second), 200, 'duplicate', 'uncertain')
   const limited = await confirmation(first)
   await status(limited, 200, 'duplicate', 'sent')
@@ -392,11 +406,45 @@ test('Worker без приватных модулей закрывает выд�
   assert.deepEqual(Buffer.from(await demo.arrayBuffer()), await readFile(certificatePath))
 })
 
-test('будущая одноразовая политика сохраняет доступ к прежней выдаче', async t => {
-  const { createInvite, exchange, issue } = await setupGift(t, { policy: 'once' })
+test('одноразовая выдача закрывает оба файла при подтверждении даже при сбое Telegram', async t => {
+  const { db, call, createInvite, exchange, issue, telegram } = await setupGift(t, { policy: 'once' })
   const invite = await createInvite()
-  const previous = await issue(await exchange(invite), randomUUID())
-  assert.equal(await issue(await exchange(invite), randomUUID()), previous)
+  const session = await exchange(invite)
+  const existingSession = await exchange(invite)
+  const previous = await issue(session, randomUUID())
+  assert.equal(await issue(existingSession, randomUUID()), previous)
+  for (const asset of ['preview', 'certificate']) {
+    const response = await call(`${previous}/${asset}`, existingSession, { method: 'GET' })
+    assert.equal(response.status, 200)
+    await response.arrayBuffer()
+  }
+  let releaseDelivery
+  const delivery = new Promise(resolve => { releaseDelivery = resolve })
+  let started
+  const reserved = new Promise(resolve => { started = resolve })
+  telegram(async () => {
+    started()
+    await delivery
+    throw new Error('Temporary interruption')
+  })
+  const confirmation = call('confirm', session, { playthroughId: previous })
+  try {
+    await reserved
+    await status(await call('confirm', existingSession, { playthroughId: previous }), 200, 'duplicate', 'sending')
+    for (const asset of ['preview', 'certificate']) {
+      await status(await call(`${previous}/${asset}`, existingSession, { method: 'GET' }), 410, 'received')
+    }
+  } finally { releaseDelivery() }
+  await status(await confirmation, 200, 'confirmed', 'uncertain')
+  const newSession = await exchange(invite)
+  const replay = await call('issue', newSession, { playthroughId: randomUUID() })
+  assert.equal(replay.status, 200)
+  assert.deepEqual(await replay.json(), { playthroughId: previous, received: true })
+  await status(await call('confirm', newSession, { playthroughId: previous }), 200, 'duplicate', 'uncertain')
+  assert.ok(await db.prepare('SELECT confirmed_at FROM room27_gift_issues WHERE playthrough_id = ?')
+    .bind(previous).first('confirmed_at'))
+  const testSession = await exchange(await createInvite('per-playthrough'))
+  assert.notEqual(await issue(testSession, randomUUID()), await issue(testSession, randomUUID()))
 })
 
 test('при недоступной D1 запрос завершается контролируемой ошибкой', async t => {

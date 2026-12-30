@@ -4,8 +4,11 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 async function createInvite() {
-  const [directory, expiration, address = 'https://egereva.github.io/room-27/'] = process.argv.slice(2)
-  if (!directory || !expiration) throw new Error('Missing arguments')
+  const args = process.argv.slice(2)
+  const final = args.at(-1) === '--final'
+  if (final) args.pop()
+  const [directory, expiration, address = 'https://egereva.github.io/room-27/'] = args
+  if (!directory || !expiration || args.length > 3) throw new Error('Invalid arguments')
   const outside = await realpath(directory)
   const repo = await realpath(fileURLToPath(new URL('../../', import.meta.url)))
   const relativePath = relative(repo, outside)
@@ -30,7 +33,8 @@ async function createInvite() {
   const sqlFile = join(outside, 'gift-invitation.sql.local')
   await writeFile(linkFile, `${page.href}\n`, { flag: 'wx', mode: 0o600 })
   try {
-    await writeFile(sqlFile, `INSERT INTO room27_gift_invites (id, token_sha256, expires_at) VALUES ('${id}', '${digest}', ${expiresAt});\n`,
+    const policy = final ? 'once' : 'per-playthrough'
+    await writeFile(sqlFile, `INSERT INTO room27_gift_invites (id, token_sha256, expires_at, issue_policy) VALUES ('${id}', '${digest}', ${expiresAt}, '${policy}');\n`,
       { flag: 'wx', mode: 0o600 })
   } catch (error) {
     await unlink(linkFile)
@@ -42,6 +46,6 @@ async function createInvite() {
 try {
   await createInvite()
 } catch {
-  console.error('Use an existing private directory outside the repository without invitation files, a future ISO 8601 date with timezone, and optionally an HTTPS or loopback URL.')
+  console.error('Use an existing private directory outside the repository without invitation files, a future ISO 8601 date with timezone, optionally an HTTPS or loopback URL, and --final as the last argument for one-time delivery.')
   process.exitCode = 1
 }

@@ -4,9 +4,7 @@ import { fileFromPdf } from './gift'
 const fragmentKey = 'room27-gift'
 const accessKey = 'room27:personal-access:v1'
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/
-const maxAttempts = 4
 type Access = { session: string; expiresAt: number; inviteId: string }
-type Pending = { id: string; attempts: number; nextAt: number }
 
 function isAccess(value: unknown): value is Access {
   if (!value || typeof value !== 'object') return false
@@ -19,11 +17,6 @@ export function personalGift(endpoint: string) {
   let invitation: string | undefined
   let access: Access | undefined
   let exchanging: Promise<Access> | undefined
-  let retryTimer: ReturnType<typeof setTimeout> | undefined
-  let stopped = false
-  let queueInMemory = false
-  const sending = new Set<string>()
-  let pending: Pending[] = []
 
   function store() {
     try {
@@ -133,12 +126,14 @@ export function personalGift(endpoint: string) {
   async function prepare(runId: string, signal: AbortSignal) {
     const grant = await authorized('issue', { playthroughId: runId }, signal)
     if (!grant.ok) throw new Error('Gift unavailable')
-    const { playthroughId } = await grant.json()
+    const { playthroughId, received } = await grant.json()
     if (typeof playthroughId !== 'string' || !playthroughIdPattern.test(playthroughId)) throw new Error('Invalid gift issue')
+    if (received === true) return { playthroughId, received: true } as const
     const [pdf, png] = await Promise.all([
       authorized(`${playthroughId}/certificate`, undefined, signal),
       authorized(`${playthroughId}/preview`, undefined, signal),
     ])
+    if (pdf.status === 410 || png.status === 410) return { playthroughId, received: true } as const
     if (!pdf.ok || !png.ok || pdf.headers.get('Content-Type') !== 'application/pdf'
       || png.headers.get('Content-Type') !== 'image/png') throw new Error('Gift materials unavailable')
     const [file, preview] = await Promise.all([
@@ -146,76 +141,14 @@ export function personalGift(endpoint: string) {
       png.blob(),
     ])
     if (!preview.size) throw new Error('Gift preview unavailable')
-    return { playthroughId, file, preview }
+    return { playthroughId, received: false, file, preview } as const
   }
 
-  function queueKey() {
-    return `room27:gift-notifications:v1:${access?.inviteId}`
+  async function confirm(id: string) {
+    const response = await authorized('confirm', { playthroughId: id })
+    const { status } = await response.json()
+    if (!response.ok || !['sent', 'confirmed', 'duplicate'].includes(status)) throw new Error('Gift confirmation failed')
   }
 
-  function loadQueue() {
-    if (queueInMemory) return
-    try {
-      const saved: unknown = JSON.parse(localStorage.getItem(queueKey()) ?? '[]')
-      if (Array.isArray(saved)) pending = saved.filter(item => typeof item?.id === 'string'
-        && playthroughIdPattern.test(item.id) && Number.isInteger(item.attempts) && item.attempts >= 0
-        && item.attempts < maxAttempts && Number.isSafeInteger(item.nextAt))
-    } catch { /* The active tab can still retry. */ }
-  }
-
-  function record(id: string, event?: Pending) {
-    loadQueue()
-    pending = pending.filter(item => item.id !== id)
-    if (event) pending.push(event)
-    try { localStorage.setItem(queueKey(), JSON.stringify(pending)) } catch { queueInMemory = true }
-  }
-
-  async function send(event: Pending) {
-    sending.add(event.id)
-    const attempts = event.attempts + 1
-    const next = { id: event.id, attempts, nextAt: Date.now() + 15000 * attempts }
-    record(event.id, attempts < maxAttempts ? next : undefined)
-    try {
-      const response = await authorized('confirm', { playthroughId: event.id })
-      const result = await response.json().catch(() => undefined)
-      const terminal = response.ok || result?.status === 'rejected' || result?.status === 'uncertain'
-        || (response.status < 500 && response.status !== 429)
-      if (terminal) record(event.id)
-      else if (response.status === 429 && attempts < maxAttempts) {
-        const delay = Math.min(60, Number(response.headers.get('Retry-After')) || 60)
-        record(event.id, { ...next, nextAt: Math.max(next.nextAt, Date.now() + delay * 1000) })
-      }
-    } catch { /* Retrying the same issue is safe even if the response was lost. */ }
-    finally {
-      sending.delete(event.id)
-      resume()
-    }
-  }
-
-  function resume() {
-    clearTimeout(retryTimer)
-    if (stopped || !access || !navigator.onLine) return
-    loadQueue()
-    const now = Date.now()
-    let nextAt = Infinity
-    for (const event of pending) {
-      if (sending.has(event.id)) continue
-      if (event.nextAt <= now) void send(event)
-      else nextAt = Math.min(nextAt, event.nextAt)
-    }
-    if (Number.isFinite(nextAt)) retryTimer = setTimeout(resume, Math.min(nextAt - now, 60000))
-  }
-
-  function confirm(id: string) {
-    loadQueue()
-    if (!sending.has(id) && !pending.some(event => event.id === id)) record(id, { id, attempts: 0, nextAt: Date.now() })
-    resume()
-  }
-
-  function stop() {
-    stopped = true
-    clearTimeout(retryTimer)
-  }
-
-  return { initialize, paste, session, prepare, confirm, resume, stop }
+  return { initialize, paste, session, prepare, confirm }
 }

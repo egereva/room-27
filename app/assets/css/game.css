@@ -976,10 +976,7 @@ p, h1, h2, ol { margin: 0; }
 .gift-dialog .gift-letter p { line-height: 1.48; font-size: clamp(.83rem, 3.55vw, .96rem); }
 .certificate-dialog { width: min(672px, calc(100% - 16px)); text-align: center; }
 .certificate-viewport { margin-top: 14px; overflow: auto; border: 1px solid var(--hairline); border-radius: 6px; }
-.certificate-viewport img { display: block; width: 100%; height: auto; }
-.certificate-zoomed { max-height: 46vh; }
-.certificate-zoomed img { width: max(150%, 660px); max-width: none; }
-.certificate-zoom-button { margin-top: 4px; }
+.certificate-viewport img { display: block; width: 100%; height: auto; -webkit-touch-callout: none; }
 .gift-urgency { margin-block: 9px; }
 .gift-actions { display: flex; flex-direction: column; align-items: center; gap: 5px; text-align: center; }
 .certificate-confirm { margin-top: 8px; }

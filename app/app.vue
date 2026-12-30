@@ -62,8 +62,9 @@ const qaChecking = ref(false)
 const qaError = ref(false)
 const qaInput = ref('')
 const activeGiftService = computed(() => qaRequested.value ? qaGiftService : giftService)
-const certificateStage = computed(() => demoCertificateStage(progress.value.downloadStarted,
-  personalRequested.value ? progress.value.giftConfirmed === true : claimed.value))
+const personalReceived = ref(false)
+const certificateStage = computed(() => personalReceived.value ? 'complete'
+  : demoCertificateStage(progress.value.downloadStarted, claimed.value))
 const certificateFile = shallowRef<File>()
 const certificateDownload = ref('')
 const privatePreview = ref('')
@@ -84,8 +85,6 @@ const awaitingCertificateConfirmation = computed(() => panel.value === 'certific
 const sceneTitle = ref<HTMLElement>()
 const startButton = ref<HTMLButtonElement>()
 const certificateButton = ref<HTMLButtonElement>()
-const certificateZoom = ref(false)
-const certificateViewport = ref<HTMLElement>()
 const certificateConfirm = ref<HTMLButtonElement>()
 const feedback = ref('')
 const hint = ref('')
@@ -266,7 +265,6 @@ onMounted(() => {
   window.addEventListener('pageshow', updateAudioVisibility)
   window.addEventListener('pagehide', pauseAudio)
   if (personalRequested.value) {
-    window.addEventListener('online', privateGift.resume)
     void unlockPersonal()
   } else if (qaRequested.value) {
     if (notificationAuthorized.value) void unlockQa()
@@ -305,7 +303,6 @@ async function unlockPersonal() {
     const { inviteId } = await privateGift.session()
     personalProgressKey = `room27:personal-progress:v1:${inviteId}`
     await restoreGame()
-    privateGift.resume()
   } catch { /* Keep the invitation available for another attempt. */ }
   finally { personalChecking.value = false }
 }
@@ -343,8 +340,6 @@ async function restoreGame() {
 
 onBeforeUnmount(() => {
   window.removeEventListener('online', notifications.resumeNetwork)
-  window.removeEventListener('online', privateGift.resume)
-  privateGift.stop()
   window.removeEventListener('storage', refreshClaim)
   document.removeEventListener('visibilitychange', updateAudioVisibility)
   window.removeEventListener('focus', updateAudioVisibility)
@@ -535,7 +530,6 @@ function open(next: Panel, target?: EventTarget | null) {
   hint.value = ''
   hintLevel.value = 0
   input.value = ''
-  certificateZoom.value = false
   panel.value = next
   armFridgeLight()
 }
@@ -546,12 +540,6 @@ async function closeDialog() {
   open('gift')
   await nextTick()
   certificateButton.value?.focus()
-}
-
-async function toggleCertificateZoom() {
-  certificateZoom.value = !certificateZoom.value
-  await nextTick()
-  if (certificateZoom.value) certificateViewport.value?.focus({ preventScroll: true })
 }
 
 async function close(restoreFocus = true) {
@@ -974,7 +962,6 @@ function openGift(event: MouseEvent) {
 function openCertificate() {
   progress.value.certificateOpen = true
   if (certificateStage.value === 'complete') {
-    if (personalRequested.value) void prepareCertificate()
     const remaining = (progress.value.certificateAcknowledgementUntil ?? 0) - Date.now()
     if (remaining > 0) showAcknowledgement(Math.min(remaining, acknowledgementDuration))
     else open('completion')
@@ -995,11 +982,16 @@ async function prepareCertificate() {
   try {
     if (personalRequested.value) {
       if (!run.playthroughId) throw new Error('Missing playthrough ID')
-      const { file, preview, playthroughId } = await privateGift.prepare(run.playthroughId, request.signal)
-      if (!request.signal.aborted) {
-        privatePreview.value = URL.createObjectURL(preview)
-        progress.value.giftIssueId = playthroughId
-        setCertificateFile(file)
+      const gift = await privateGift.prepare(run.playthroughId, request.signal)
+      if (!request.signal.aborted && progress.value === run) {
+        run.giftIssueId = gift.playthroughId
+        if (gift.received) {
+          personalReceived.value = true
+          if (panel.value === 'certificate') openCertificate()
+        } else {
+          privatePreview.value = URL.createObjectURL(gift.preview)
+          setCertificateFile(gift.file)
+        }
       }
     } else {
       const { default: source } = await import('./assets/demo-certificate.pdf?url')
@@ -1052,7 +1044,7 @@ function markDownloadStarted() {
 async function saveCertificate(event: MouseEvent) {
   const file = certificateFile.value
   if (!event.isTrusted || sharing.value || working.value
-    || (certificateStage.value === 'complete' && !personalRequested.value)) return
+    || certificateStage.value === 'complete') return
   if (!file) {
     void prepareCertificate()
     return
@@ -1112,12 +1104,25 @@ function showAcknowledgement(duration: number) {
 async function confirmCertificate() {
   if (working.value || certificateStage.value !== 'pending') return
   if (personalRequested.value) {
-    const id = progress.value.giftIssueId
+    const run = progress.value
+    const id = run.giftIssueId
     if (!id) return
-    privateGift.confirm(id)
-    progress.value.giftConfirmed = true
-    progress.value.certificateAcknowledgementUntil = Date.now() + acknowledgementDuration
-    showAcknowledgement(acknowledgementDuration)
+    working.value = true
+    feedback.value = ''
+    try {
+      await privateGift.confirm(id)
+      if (progress.value !== run) return
+      personalReceived.value = true
+      resetPreparedCertificate()
+      if (panel.value === 'certificate') {
+        run.certificateAcknowledgementUntil = Date.now() + acknowledgementDuration
+        showAcknowledgement(acknowledgementDuration)
+      }
+    } catch {
+      if (progress.value === run) feedback.value = texts.ui.confirmRetry
+    } finally {
+      working.value = false
+    }
     return
   }
   const playthroughId = progress.value.playthroughId
@@ -1159,7 +1164,10 @@ async function restart(resetClaim = false) {
   stopEffects()
   clearSceneTimers()
   if (demoMode.value) resetActivation()
-  else resetPreparedCertificate()
+  else {
+    personalReceived.value = false
+    resetPreparedCertificate()
+  }
   progress.value = { ...freshProgress(), readCopy: !resetClaim && progress.value.readCopy.includes('note') ? ['note'] : [] }
   if (qaRequested.value) void enableAudio()
   if (!qaRequested.value) resetAssist()
@@ -1270,11 +1278,6 @@ async function restart(resetClaim = false) {
       <template v-if="panel === 'acknowledgement' || panel === 'completion'">
         <div v-if="panel === 'completion'" class="completion-stars" aria-hidden="true"><i v-for="star in 6" :key="star" /></div>
         <p id="dialog-title" class="completion-message" tabindex="-1" autofocus>{{ panelTitles[panel] }}</p>
-        <template v-if="panel === 'completion' && personalRequested">
-          <button type="button" class="quiet-button" :disabled="sharing || downloadLoading" @click="saveCertificate">Скачать ещё раз</button>
-          <iframe name="room27-certificate-download" title="Загрузка сертификата" sandbox="allow-downloads" hidden />
-          <p v-if="downloadError || feedback" class="inline-message" role="status">{{ feedback || texts.ui.downloadRetry }}</p>
-        </template>
       </template>
       <template v-else>
         <button v-if="!intro && panel !== 'certificate' && audioStatus === 'retry'" class="hud-button sound-button dialog-sound" type="button" :title="texts.ui.soundRetry" :aria-label="texts.ui.soundRetry" @click="toggleAudio">
@@ -1363,10 +1366,9 @@ async function restart(resetClaim = false) {
       <template v-else-if="panel === 'certificate'">
         <template v-if="certificateStage === 'available'">
           <template v-if="!personalRequested || privatePreview">
-            <div ref="certificateViewport" class="certificate-viewport" :class="{ 'certificate-zoomed': certificateZoom }" :tabindex="certificateZoom ? 0 : undefined" :aria-label="personalRequested ? 'Сертификат' : texts.ui.demoPreview">
-              <img :src="personalRequested ? privatePreview : certificatePreview" :width="personalRequested ? 961 : 1800" height="1200" :alt="personalRequested ? 'Подарочный сертификат на урок игры на барабанах' : texts.ui.demoPreview">
+            <div class="certificate-viewport" :aria-label="personalRequested ? 'Сертификат' : texts.ui.demoPreview">
+              <img :src="personalRequested ? privatePreview : certificatePreview" :width="personalRequested ? 961 : 1800" height="1200" :alt="personalRequested ? 'Подарочный сертификат на урок игры на барабанах' : texts.ui.demoPreview" draggable="false" @contextmenu.prevent>
             </div>
-            <button class="quiet-button certificate-zoom-button" type="button" :aria-pressed="certificateZoom" @click="toggleCertificateZoom">{{ certificateZoom ? texts.finale.zoomOut : texts.finale.zoomIn }}</button>
           </template>
           <p class="gift-urgency">{{ texts.finale.urgency }}</p>
         </template>

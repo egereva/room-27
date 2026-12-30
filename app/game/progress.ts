@@ -31,7 +31,6 @@ export interface Progress {
   giftOpened: boolean
   downloadStarted: boolean
   giftIssueId?: string
-  giftConfirmed?: boolean
   certificateOpen?: boolean
   certificateAcknowledgementUntil?: number
   readCopy: ReadableCopy[]
@@ -120,7 +119,6 @@ export function readProgress(qa = false, personalKey?: string): Progress {
       giftOpened: step === 'reveal' && data.giftOpened === true,
       downloadStarted: step === 'reveal' && data.giftOpened === true && data.downloadStarted === true,
       giftIssueId,
-      giftConfirmed: giftIssueId && data.downloadStarted === true && data.giftConfirmed === true ? true : undefined,
       certificateOpen: step === 'reveal' && data.giftOpened === true && data.certificateOpen === true,
       certificateAcknowledgementUntil: Number.isFinite(data.certificateAcknowledgementUntil) ? data.certificateAcknowledgementUntil : undefined,
       readCopy: Array.isArray(data.readCopy) ? readableCopy.filter(id => data.readCopy!.includes(id)) : [],

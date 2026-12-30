@@ -3,12 +3,13 @@ import { Buffer } from 'node:buffer'
 import { expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
 
-export async function mockPersonalGift(page: Page) {
+export async function mockPersonalGift(page: Page, { final = false } = {}) {
   const invite = randomBytes(32).toString('base64url')
   const inviteId = randomUUID()
   let session = ''
   const issues = new Map<string, string>()
   const confirmations: string[] = []
+  const received = new Set<string>()
   const pdf = Buffer.from('%PDF-1.6\nroom27 simulated certificate')
   const preview = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uQAAAAASUVORK5CYII=', 'base64')
   let exchanges = 0
@@ -33,21 +34,25 @@ export async function mockPersonalGift(page: Page) {
     if (name === 'issue') {
       if (unavailable) return route.fulfill({ status: 503, headers })
       const { playthroughId: run } = request.postDataJSON()
-      const id = issues.get(run) ?? randomUUID()
-      issues.set(run, id)
-      return route.fulfill({ json: { playthroughId: id }, headers })
+      const key = final ? 'gift' : run
+      const id = issues.get(key) ?? randomUUID()
+      issues.set(key, id)
+      return route.fulfill({ json: { playthroughId: id, received: received.has(id) }, headers })
     }
     if (name === 'confirm') {
       const { playthroughId } = request.postDataJSON()
       expect([...issues.values()]).toContain(playthroughId)
       confirmations.push(playthroughId)
+      const duplicate = received.has(playthroughId)
+      received.add(playthroughId)
       if (failConfirmation) {
         failConfirmation = false
         return route.abort('failed')
       }
-      return route.fulfill({ json: { status: 'sent' }, headers })
+      return route.fulfill({ json: { status: duplicate ? 'duplicate' : 'sent' }, headers })
     }
     if (!name || ![...issues.values()].includes(name)) return route.fulfill({ status: 404, headers })
+    if (final && received.has(name)) return route.fulfill({ status: 410, headers })
     return route.fulfill({
       contentType: asset === 'preview' ? 'image/png' : 'application/pdf',
       body: asset === 'preview' ? preview : pdf,

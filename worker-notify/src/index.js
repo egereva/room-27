@@ -131,7 +131,8 @@ async function sendTelegram(env, confirmedAt, personal) {
 }
 
 async function deliverAndRecord(env, playthroughId, confirmedAt, personal = false) {
-  const { status, messageId, errorCode } = await sendTelegram(env, confirmedAt, personal)
+  const { status, messageId, errorCode } = telegramConfigured(env)
+    ? await sendTelegram(env, confirmedAt, personal) : { status: 'rejected' }
   const table = personal ? 'room27_gift_issues' : 'room27_demo_notifications'
   await env.DB.prepare(`
     UPDATE ${table} SET status = ?1, finished_at = ?2,
@@ -194,30 +195,31 @@ async function giftAccess(env, digest, now, origin) {
   })
 }
 
-async function giftIssue(env, inviteId, runKey, now, origin) {
-  const policy = env.GIFT_ISSUE_POLICY
-  if (!giftFilesAvailable || (policy !== 'per-playthrough' && policy !== 'once')) {
-    return reply(503, 'unavailable', origin)
-  }
-  const issueKey = policy === 'once' ? 'gift' : runKey
+async function giftIssue(env, inviteId, final, runKey, now, origin) {
+  const issueKey = final ? 'gift' : runKey
+  if (!giftFilesAvailable) return reply(503, 'unavailable', origin)
   const [, issue] = await env.DB.batch([
     env.DB.prepare(`
       INSERT INTO room27_gift_issues (playthrough_id, invite_id, issue_key, issued_at)
       VALUES (?1, ?2, ?3, ?4) ON CONFLICT(invite_id, issue_key) DO NOTHING
     `).bind(crypto.randomUUID(), inviteId, issueKey, now),
     env.DB.prepare(`
-      SELECT playthrough_id FROM room27_gift_issues WHERE invite_id = ?1 AND issue_key = ?2
+      SELECT playthrough_id, confirmed_at FROM room27_gift_issues WHERE invite_id = ?1 AND issue_key = ?2
     `).bind(inviteId, issueKey),
   ])
-  const playthroughId = issue.results[0].playthrough_id
-  return Response.json({ playthroughId }, { headers: responseHeaders(origin) })
+  const grant = issue.results[0]
+  return Response.json({ playthroughId: grant.playthrough_id, received: grant.confirmed_at !== null }, {
+    headers: responseHeaders(origin),
+  })
 }
 
-async function giftAsset(env, inviteId, playthroughId, asset, origin) {
+async function giftAsset(env, inviteId, final, playthroughId, asset, origin) {
   const grant = await env.DB.prepare(`
-    SELECT 1 FROM room27_gift_issues WHERE invite_id = ?1 AND playthrough_id = ?2
-  `).bind(inviteId, playthroughId).first()
+    SELECT confirmed_at FROM room27_gift_issues
+    WHERE invite_id = ?1 AND playthrough_id = ?2 AND (?3 = 0 OR issue_key = 'gift')
+  `).bind(inviteId, playthroughId, Number(final)).first()
   if (!grant) return reply(404, 'not_found', origin)
+  if (final && grant.confirmed_at !== null) return reply(410, 'received', origin)
   if (!giftFilesAvailable) return reply(503, 'unavailable', origin)
   const headers = responseHeaders(origin, {
     'Cache-Control': 'private, no-store',
@@ -229,26 +231,26 @@ async function giftAsset(env, inviteId, playthroughId, asset, origin) {
   return new Response(asset.data, { headers })
 }
 
-async function giftConfirm(env, ctx, inviteId, playthroughId, now, origin) {
-  if (!telegramConfigured(env)) return reply(503, 'unavailable', origin)
+async function giftConfirm(env, ctx, inviteId, final, playthroughId, now, origin) {
   const reserved = await env.DB.prepare(`
     UPDATE room27_gift_issues SET status = 'sending', confirmed_at = ?1
-    WHERE invite_id = ?2 AND playthrough_id = ?3 AND status IS NULL RETURNING playthrough_id
-  `).bind(now, inviteId, playthroughId).first()
+    WHERE invite_id = ?2 AND playthrough_id = ?3 AND status IS NULL AND confirmed_at IS NULL
+      AND (?4 = 0 OR issue_key = 'gift') RETURNING playthrough_id
+  `).bind(now, inviteId, playthroughId, Number(final)).first()
   if (!reserved) {
     const grant = await env.DB.prepare(`
       SELECT status FROM room27_gift_issues WHERE invite_id = ?1 AND playthrough_id = ?2
-    `).bind(inviteId, playthroughId).first()
+        AND (?3 = 0 OR issue_key = 'gift')
+    `).bind(inviteId, playthroughId, Number(final)).first()
     if (!grant) return reply(404, 'not_found', origin)
     return reply(200, 'duplicate', origin, undefined, grant.status ?? 'unknown')
   }
   const delivery = deliverAndRecord(env, playthroughId, now, true).catch(() => undefined)
   ctx.waitUntil(delivery)
   const status = await delivery
-  const http = status === 'sent' ? 200 : status ? 502 : 503
-  const code = status ?? 'unavailable'
-  console.log(JSON.stringify({ event: 'gift_confirmation', id: playthroughId, http, code }))
-  return reply(http, code, origin)
+  const code = status === 'sent' ? 'sent' : 'confirmed'
+  console.log(JSON.stringify({ event: 'gift_confirmation', id: playthroughId, http: 200, code, delivery: status }))
+  return reply(200, code, origin, undefined, status)
 }
 
 async function privateGift(request, env, ctx, path, origin) {
@@ -267,7 +269,7 @@ async function privateGift(request, env, ctx, path, origin) {
   const digest = new Uint8Array(await tokenDigest(token)).toHex()
   if (action === 'access') return giftAccess(env, digest, now, origin)
   const session = await env.DB.prepare(`
-    SELECT i.id FROM room27_gift_sessions s JOIN room27_gift_invites i ON i.id = s.invite_id
+    SELECT i.id, i.issue_policy FROM room27_gift_sessions s JOIN room27_gift_invites i ON i.id = s.invite_id
     WHERE s.token_sha256 = ?1 AND s.expires_at > ?2 AND i.expires_at > ?2
       AND i.revoked_at IS NULL AND s.invite_sha256 = i.token_sha256
   `).bind(digest, now).first()
@@ -275,11 +277,12 @@ async function privateGift(request, env, ctx, path, origin) {
   const limited = await giftRateLimit(env, session.id, asset ? 'asset' : action,
     asset ? 30 : action === 'confirm' ? requestsPerMinute : 12, now, origin)
   if (limited) return limited
-  if (asset) return giftAsset(env, session.id, asset[1], giftAssets[asset[2]], origin)
+  const final = session.issue_policy === 'once'
+  if (asset) return giftAsset(env, session.id, final, asset[1], giftAssets[asset[2]], origin)
   const { playthroughId, error, code } = await readConfirmation(request)
   if (error) return reply(error, code, origin)
-  if (action === 'issue') return giftIssue(env, session.id, playthroughId, now, origin)
-  return giftConfirm(env, ctx, session.id, playthroughId, now, origin)
+  if (action === 'issue') return giftIssue(env, session.id, final, playthroughId, now, origin)
+  return giftConfirm(env, ctx, session.id, final, playthroughId, now, origin)
 }
 
 export default {
