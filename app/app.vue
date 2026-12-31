@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { texts } from './data/texts'
+import GiftSearch from './components/GiftSearch.vue'
+import dancingDeer from './assets/newyear/reindeer-dance.gif?url'
+import stillDeer from './assets/newyear/reindeer-still.gif?url'
 import RooftopGift from './components/RooftopGift.vue'
 import BellChallenge from './components/BellChallenge.vue'
 import CatSprite from './components/CatSprite.vue'
@@ -81,6 +84,17 @@ const giftArtwork = ref<string>()
 let warmingGiftArtwork = false
 const acknowledgementDuration = 1200
 const panel = ref<Panel | null>(null)
+const grantReady = ref(false)
+const minimumElapsed = ref(false)
+const privateWindow = computed(() => panel.value === 'certificate' && personalRequested.value)
+const searchFailed = computed(() => privateWindow.value && downloadError.value)
+const searching = computed(() => privateWindow.value && !downloadError.value && (!certificateFile.value
+  || (!progress.value.giftSearchDone && !progress.value.downloadStarted && !minimumElapsed.value)))
+watch([privateWindow, searching, searchFailed], ([active, loading, failed]) => {
+  if (!active) return
+  if (!loading && !failed && certificateFile.value) progress.value.giftSearchDone = true
+  document.querySelector<HTMLElement>('.certificate-dialog #dialog-title')?.focus({ preventScroll: true })
+}, { flush: 'post' })
 const awaitingCertificateConfirmation = computed(() => panel.value === 'certificate' && certificateStage.value === 'pending')
 const sceneTitle = ref<HTMLElement>()
 const startButton = ref<HTMLButtonElement>()
@@ -460,6 +474,11 @@ function roofGreeting() {
 function warmRevealArt(visible: boolean) {
   if (giftArtwork.value || warmingGiftArtwork) return
   warmingGiftArtwork = true
+  if (personalRequested.value) {
+    const deer = new Image()
+    deer.src = matchMedia('(prefers-reduced-motion: reduce)').matches ? stillDeer : dancingDeer
+    void deer.decode?.().catch(() => undefined)
+  }
   const background = new Image()
   background.fetchPriority = 'low'
   background.src = scenes.reveal.image
@@ -536,6 +555,7 @@ function open(next: Panel, target?: EventTarget | null) {
 
 async function closeDialog() {
   if (panel.value !== 'certificate') return close()
+  if (personalRequested.value) resetPreparedCertificate()
   progress.value.certificateOpen = false
   open('gift')
   await nextTick()
@@ -545,6 +565,7 @@ async function closeDialog() {
 async function close(restoreFocus = true) {
   const returnTo = origin ?? (panel.value === 'gift' || panel.value === 'acknowledgement' || panel.value === 'completion' ? document.querySelector<HTMLElement>('.roof-box') : null)
   clearTimeout(confirmationTimer)
+  if (personalRequested.value && panel.value === 'gift') resetPreparedCertificate()
   if (progress.value.certificateOpen) progress.value.certificateOpen = false
   if (panel.value === 'acknowledgement') progress.value.certificateAcknowledgementUntil = undefined
   const trayClosed = panel.value === 'tray'
@@ -967,8 +988,9 @@ function openCertificate() {
     else open('completion')
     return
   }
-  open('certificate')
-  void prepareCertificate()
+  // A received grant goes directly to completion, even on a fresh browser.
+  if (!personalRequested.value || grantReady.value || downloadError.value) open('certificate')
+  if (!downloadError.value) void prepareCertificate()
 }
 
 async function prepareCertificate() {
@@ -977,31 +999,48 @@ async function prepareCertificate() {
   downloadError.value = false
   const request = new AbortController()
   downloadRequest = request
-  const timeout = setTimeout(() => request.abort(), personalRequested.value ? 60000 : 12000)
   const { playthroughId } = progress.value
+  // Finishing the letter replaces the progress object within the same playthrough.
+  const current = () => downloadRequest === request && progress.value.playthroughId === playthroughId
+  function fail() {
+    if (!current()) return
+    resetPreparedCertificate()
+    downloadError.value = true
+    if (personalRequested.value && progress.value.certificateOpen) open('certificate')
+  }
+  const timeout = setTimeout(fail, personalRequested.value ? 60000 : 12000)
+  request.signal.addEventListener('abort', () => clearTimeout(timeout), { once: true })
   try {
     if (personalRequested.value) {
       if (!playthroughId) throw new Error('Missing playthrough ID')
-      const gift = await privateGift.prepare(playthroughId, request.signal)
-      // Finishing the letter replaces the progress object within the same playthrough.
-      if (!request.signal.aborted && downloadRequest === request && progress.value.playthroughId === playthroughId) {
-        progress.value.giftIssueId = gift.playthroughId
-        if (gift.received) {
-          personalReceived.value = true
-          if (panel.value === 'certificate') openCertificate()
-        } else {
-          privatePreview.value = URL.createObjectURL(gift.preview)
-          setCertificateFile(gift.file)
-        }
+      const decodePreview = async (blob: Blob) => {
+        if (!current()) return
+        const image = new Image()
+        privatePreview.value = URL.createObjectURL(blob)
+        image.src = privatePreview.value
+        await image.decode()
+      }
+      const gift = await privateGift.prepare(playthroughId, request.signal, () => {
+        if (!current()) return
+        grantReady.value = true
+        if (progress.value.certificateOpen && panel.value !== 'certificate') open('certificate')
+      }, decodePreview)
+      if (!current()) return
+      progress.value.giftIssueId = gift.playthroughId
+      if (gift.received) {
+        resetPreparedCertificate()
+        personalReceived.value = true
+        if (progress.value.certificateOpen) openCertificate()
+      } else {
+        setCertificateFile(gift.file)
       }
     } else {
       const { default: source } = await import('./assets/demo-certificate.pdf?url')
       const file = await prepareDemoCertificate(source, request.signal)
       if (!request.signal.aborted) setCertificateFile(file)
     }
-    if (request.signal.aborted && downloadRequest === request) downloadError.value = true
   } catch {
-    if (downloadRequest === request) downloadError.value = true
+    fail()
   } finally {
     clearTimeout(timeout)
     if (downloadRequest === request) {
@@ -1017,6 +1056,8 @@ function setCertificateFile(file: File) {
 }
 
 function resetPreparedCertificate() {
+  grantReady.value = false
+  minimumElapsed.value = false
   downloadRequest?.abort()
   downloadRequest = undefined
   if (certificateDownload.value) URL.revokeObjectURL(certificateDownload.value)
@@ -1275,10 +1316,15 @@ async function restart(resetClaim = false) {
       </template>
     </footer>
 
-    <GameDialog v-if="panel" :key="panel === 'acknowledgement' || panel === 'completion' ? 'final' : panel" :class="{ 'tray-dialog': panel === 'tray', 'safe-dialog': panel === 'open-safe', 'pass-dialog': panel === 'personal', 'reward-dialog': panel === 'reward', 'parchment-dialog': panel === 'papers', 'gift-dialog': panel === 'gift' || panel === 'certificate', 'certificate-dialog': panel === 'certificate', 'completion-dialog': panel === 'acknowledgement' || panel === 'completion' }" @close="closeDialog">
+    <GameDialog v-if="panel" :key="panel === 'acknowledgement' || panel === 'completion' ? 'final' : panel" :class="{ 'search-dialog': searching || searchFailed, 'gift-ready': privateWindow && !searching && !searchFailed, 'tray-dialog': panel === 'tray', 'safe-dialog': panel === 'open-safe', 'pass-dialog': panel === 'personal', 'reward-dialog': panel === 'reward', 'parchment-dialog': panel === 'papers', 'gift-dialog': panel === 'gift' || panel === 'certificate', 'certificate-dialog': panel === 'certificate', 'completion-dialog': panel === 'acknowledgement' || panel === 'completion' }" @close="closeDialog">
       <template v-if="panel === 'acknowledgement' || panel === 'completion'">
         <div v-if="panel === 'completion'" class="completion-stars" aria-hidden="true"><i v-for="star in 6" :key="star" /></div>
         <p id="dialog-title" class="completion-message" tabindex="-1" autofocus>{{ panelTitles[panel] }}</p>
+      </template>
+      <GiftSearch v-else-if="searching" @minimum="minimumElapsed = true" />
+      <template v-else-if="searchFailed">
+        <p id="dialog-title" class="inline-message" tabindex="-1" role="alert">{{ texts.ui.downloadRetry }}</p>
+        <button type="button" class="primary-button" :disabled="working" @click="prepareCertificate">{{ texts.finale.replay }}</button>
       </template>
       <template v-else>
         <button v-if="!intro && panel !== 'certificate' && audioStatus === 'retry'" class="hud-button sound-button dialog-sound" type="button" :title="texts.ui.soundRetry" :aria-label="texts.ui.soundRetry" @click="toggleAudio">
@@ -1358,13 +1404,13 @@ async function restart(resetClaim = false) {
         <Typewriter class="gift-letter" :blocks="storyBlocks.gift" :read="storyRead('gift')" @finish="markRead('gift')">
           <template #actions="{ done }">
             <div class="gift-actions">
-              <button ref="certificateButton" class="primary-button typing-action" type="button" :disabled="!done" @click="openCertificate">{{ texts.finale.openCertificate }}</button>
+              <button ref="certificateButton" class="primary-button typing-action" type="button" :disabled="!done || !!progress.certificateOpen" @click="openCertificate">{{ texts.finale.openCertificate }}</button>
               <button type="button" class="restart-button" data-audio-control @click="restart()">{{ texts.finale.replay }}</button>
             </div>
           </template>
         </Typewriter>
       </template>
-      <template v-else-if="panel === 'certificate'">
+      <template v-else-if="panel === 'certificate' && !searching && !searchFailed">
         <template v-if="certificateStage === 'available'">
           <template v-if="!personalRequested || privatePreview">
             <div class="certificate-viewport" :aria-label="personalRequested ? 'Сертификат' : texts.ui.demoPreview">
@@ -1374,12 +1420,10 @@ async function restart(resetClaim = false) {
           <p class="gift-urgency">{{ texts.finale.urgency }}</p>
         </template>
         <div class="gift-actions">
-          <button v-if="personalRequested && downloadError" class="primary-button" type="button" :disabled="working" @click="prepareCertificate">{{ texts.finale.replay }}</button>
-          <button v-else type="button" :class="certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :disabled="working || sharing || downloadLoading || (personalRequested && !certificateFile)" @click="saveCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></button>
+          <button type="button" :class="certificateStage === 'pending' ? 'quiet-button' : 'primary-button'" :disabled="working || sharing || downloadLoading || (personalRequested && !certificateFile)" @click="saveCertificate">{{ texts.finale.download }} <span aria-hidden="true">↓</span></button>
           <iframe name="room27-certificate-download" title="Загрузка сертификата" sandbox="allow-downloads" hidden />
           <button v-if="certificateStage === 'pending'" ref="certificateConfirm" type="button" class="primary-button certificate-confirm" :disabled="working || (personalRequested && !progress.giftIssueId)" @click="confirmCertificate">{{ texts.ui.confirm }}</button>
         </div>
-        <progress v-if="personalRequested && downloadLoading" aria-label="Загрузка сертификата" />
         <p v-if="downloadError" class="inline-message" role="status">{{ texts.ui.downloadRetry }}</p>
         <p v-if="feedback" class="inline-message" role="status">{{ feedback }}</p>
       </template>

@@ -49,6 +49,10 @@ test('персональная выдача переживает сбои и п�
   gift.expireSession()
   await expect(grab).toHaveCount(0)
   await page.getByRole('button', { name: texts.finale.replay, exact: true }).click()
+  await expect(page.locator('.gift-search')).toBeVisible()
+  // Allow the 401 exchange to finish before advancing past its 12-second timeout.
+  await expect.poll(() => gift.issues.size).toBe(1)
+  await page.clock.fastForward(20000)
   const livePreview = page.getByRole('img', { name: 'Подарочный сертификат на урок игры на барабанах' })
   await expect(livePreview).toHaveAttribute('src', /^blob:/)
   await expect.poll(() => livePreview.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0)
@@ -62,6 +66,11 @@ test('персональная выдача переживает сбои и п�
   expect(await page.evaluate(() => sessionStorage.getItem('shared-filename'))).toBe('ROOM27-CERTIFICATE.pdf')
   expect(gift.confirmations).toEqual([])
 
+  await expect(grab).toBeEnabled()
+  await page.evaluate(() => sessionStorage.removeItem('shared-filename'))
+  await grab.click()
+  expect(await page.evaluate(() => sessionStorage.getItem('shared-filename'))).toBe('ROOM27-CERTIFICATE.pdf')
+  await expect(page.locator('.gift-search')).toHaveCount(0)
   await page.evaluate(() => sessionStorage.setItem('fallback', '1'))
   await page.reload()
   await expect(grab).toBeEnabled()
@@ -100,6 +109,8 @@ test('персональная выдача переживает сбои и п�
   const secondRun = await roof()
   expect(secondRun).not.toBe(firstRun)
   await page.reload()
+  await expect(page.locator('.gift-search')).toBeVisible()
+  await page.clock.fastForward(20000)
   await expect(grab).toBeEnabled()
   await expect.poll(() => gift.issues.size).toBe(2)
   expect(gift.issues.get(secondRun)).not.toBe(issued)
@@ -111,6 +122,10 @@ test('полученный финальный подарок закрыт пос
   const gift = await mockPersonalGift(page, { final: true })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(`./?gift=1${gift.fragment}`)
+  let files = 0
+  page.on('request', request => {
+    if (request.method() === 'GET' && request.url().includes('/v1/gift/')) files++
+  })
   const start = page.getByRole('button', { name: texts.intro.start, exact: true })
   const openRoof = async (afterDownload = false) => {
     await expect(start).toBeVisible()
@@ -133,6 +148,7 @@ test('полученный финальный подарок закрыт пос
   await expect(demoAttachment(page)).toHaveCount(0)
   expect(gift.issues.size).toBe(1)
   expect(gift.confirmations).toHaveLength(1)
+  expect(files).toBe(2)
 })
 
 test('персональное приглашение восстанавливается после потери фрагмента', async ({ page }) => {
@@ -194,12 +210,15 @@ test('чтение поздравления во время загрузки с�
   await box.click()
   await page.getByRole('button', { name: texts.finale.openCertificate }).click()
   const grab = demoAttachment(page)
-  await expect(grab).toBeDisabled()
+  await expect(grab).toHaveCount(0)
+  await expect(page.locator('.gift-search')).toBeVisible()
   await expect.poll(() => gift.issues.size).toBe(1)
   expect(gift.exchanges()).toBe(2)
   await page.clock.fastForward(13000)
-  await expect(page.getByRole('progressbar')).toBeVisible()
-  await expect(grab).toBeDisabled()
+  await expect(page.locator('.gift-search')).toContainText(texts.finale.search[3])
+  await expect(grab).toHaveCount(0)
+  await page.clock.fastForward(10000)
+  await expect(grab).toHaveCount(0)
   release()
   await expect(grab).toBeEnabled()
   await expect(page.locator('.certificate-viewport img')).toHaveAttribute('src', /^blob:/)

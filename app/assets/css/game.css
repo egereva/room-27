@@ -975,6 +975,14 @@ p, h1, h2, ol { margin: 0; }
 .gift-letter { display: grid; gap: .65rem; margin-block: 14px; }
 .gift-dialog .gift-letter p { line-height: 1.48; font-size: clamp(.83rem, 3.55vw, .96rem); }
 .certificate-dialog { width: min(672px, calc(100% - 16px)); text-align: center; }
+.certificate-dialog.search-dialog {
+  width: min(440px, calc(100% - 16px));
+  background: radial-gradient(ellipse at 50% 15%, #41273d, #201827 80%);
+}
+.search-dialog .inline-message { margin: 1.5rem 0 1rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .gift-ready .dialog-inner { animation: dialog-in .24s ease-out both; }
+}
 .certificate-viewport { margin-top: 14px; overflow: auto; border: 1px solid var(--hairline); border-radius: 6px; }
 .certificate-viewport img { display: block; width: 100%; height: auto; -webkit-touch-callout: none; }
 .gift-urgency { margin-block: 9px; }

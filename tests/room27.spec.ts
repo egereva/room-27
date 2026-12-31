@@ -457,6 +457,10 @@ async function fullRoute(page: Page, isMobile: boolean, info: TestInfo, personal
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()?.width)
   await screenshot(page, info, 'gift-card')
   await button(page, texts.finale.openCertificate).click()
+  if (personal) {
+    await expect(page.locator('.gift-search')).toBeVisible()
+    await page.clock.fastForward(20000)
+  }
   await expect(dialog(page).getByRole('heading', { name: texts.finale.certificateTitle })).toBeVisible()
   const downloadEvent = page.waitForEvent('download')
   await certificateLink.click()

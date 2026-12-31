@@ -123,25 +123,33 @@ export function personalGift(endpoint: string) {
     return response
   }
 
-  async function prepare(runId: string, signal: AbortSignal) {
+  async function prepare(runId: string, signal: AbortSignal, onGranted: () => void, decodePreview: (blob: Blob) => Promise<void>) {
     const grant = await authorized('issue', { playthroughId: runId }, signal)
     if (!grant.ok) throw new Error('Gift unavailable')
     const { playthroughId, received } = await grant.json()
     if (typeof playthroughId !== 'string' || !playthroughIdPattern.test(playthroughId)) throw new Error('Invalid gift issue')
     if (received === true) return { playthroughId, received: true } as const
-    const [pdf, png] = await Promise.all([
-      authorized(`${playthroughId}/certificate`, undefined, signal),
-      authorized(`${playthroughId}/preview`, undefined, signal),
-    ])
-    if (pdf.status === 410 || png.status === 410) return { playthroughId, received: true } as const
-    if (!pdf.ok || !png.ok || pdf.headers.get('Content-Type') !== 'application/pdf'
-      || png.headers.get('Content-Type') !== 'image/png') throw new Error('Gift materials unavailable')
-    const [file, preview] = await Promise.all([
-      pdf.blob().then(blob => fileFromPdf(blob, 'ROOM27-CERTIFICATE.pdf')),
-      png.blob(),
-    ])
-    if (!preview.size) throw new Error('Gift preview unavailable')
-    return { playthroughId, received: false, file, preview } as const
+    if (signal.aborted) throw new DOMException('Canceled', 'AbortError')
+    onGranted()
+
+    // Settle an error or an already received gift even when the other fetch stalls.
+    const gone = new Error('Gift already received')
+    async function asset(path: string, mime: string) {
+      const response = await authorized(`${playthroughId}/${path}`, undefined, signal)
+      if (response.status === 410) throw gone
+      if (!response.ok || response.headers.get('Content-Type') !== mime) throw new Error('Gift materials unavailable')
+      return response.blob()
+    }
+    try {
+      const [file] = await Promise.all([
+        asset('certificate', 'application/pdf').then(blob => fileFromPdf(blob, 'ROOM27-CERTIFICATE.pdf')),
+        asset('preview', 'image/png').then(decodePreview),
+      ])
+      return { playthroughId, received: false, file } as const
+    } catch (error) {
+      if (error === gone) return { playthroughId, received: true } as const
+      throw error
+    }
   }
 
   async function confirm(id: string) {
