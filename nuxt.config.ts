@@ -18,6 +18,7 @@ export default defineNuxtConfig({
       meta: [
         { name: 'theme-color', content: '#100e18' },
         { name: 'description', content: texts.ui.description },
+        { property: 'og:description', content: texts.ui.description },
       ],
     },
   },

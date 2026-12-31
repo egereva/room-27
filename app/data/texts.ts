@@ -118,7 +118,7 @@ export const texts = {
     bellWithoutSound: 'Продолжить без звука',
     completed: 'Задание пройдено',
     brandName: 'ROOM', brandNumber: '27', get brand(): string { return this.brandName + ' ' + this.brandNumber },
-    description: 'Новогоднее приключение. У входа тебя уже ждут.', invitation: 'Приглашение',
+    description: 'Праздничная ситуация сомнительной организованности', invitation: 'Приглашение',
     settings: 'Настройки', close: 'Закрыть окно', hint: 'Подсказка', assist: 'Автопомощь',
     check: 'Проверить', open: 'Открыть', undo: 'Отменить', clear: 'Очистить',
     fragments: 'Фрагменты кода', fragmentCount: (count: number) => 'Фрагменты кода: ' + count + ' из 4',
