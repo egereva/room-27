@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { randomBytes } from 'node:crypto'
+import { finishGiftSearch } from './demo-attachment'
 import { texts } from '../app/data/texts'
 import { mockPersonalGift } from './personal-gift'
 
@@ -419,13 +420,14 @@ test('одна фоновая петля плавно меняет громко�
 
 test('раскрывает подарок при ошибке загрузки финальной записи', async ({ page }) => {
   await observeAudio(page)
+  await page.clock.install()
   await page.route(/reveal(?:\.[\w-]+)?\.mp3(?:\?.*)?$/, route => route.abort())
   await page.goto('./')
   await restoreBells(page, true, 10)
   await page.getByRole('button', { name: /^Колокольчик 3\./ }).click()
   await page.getByRole('button', { name: 'Открыть подарок' }).click()
   await page.getByRole('button', { name: texts.finale.openCertificate }).click()
-  await expect(page.getByRole('button', { name: texts.finale.download })).toBeEnabled()
+  await finishGiftSearch(page)
   expect((await readStarts(page)).filter(event => event.track === 'reveal')).toEqual([])
 })
 

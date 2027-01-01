@@ -160,3 +160,37 @@ test('410 сразу закрывает оба оригинала, даже ес
   await expect(page.locator('.gift-search, .certificate-viewport')).toHaveCount(0)
   expect(gift.confirmations).toHaveLength(0)
 })
+
+test('публичное демо загружает оба файла параллельно и ждёт медленное превью', async ({ page }) => {
+  await page.clock.install()
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.addInitScript(() => {
+    localStorage.setItem('room27:progress:v1', JSON.stringify({
+      version: 4, step: 'reveal', giftOpened: true, certificateOpen: true,
+    }))
+  })
+  let release!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/demo-certificate*.png', async route => {
+    await blocked
+    await route.continue()
+  })
+  const pdf = page.waitForResponse('**/demo-certificate*.pdf')
+  await page.goto('./', { waitUntil: 'domcontentloaded' })
+  const scene = page.locator('.gift-search')
+  const dialog = page.getByRole('dialog')
+  await expect(scene).toBeVisible()
+  expect((await pdf).ok()).toBe(true)
+  await expect.poll(() => scene.locator('img').evaluate((el: HTMLImageElement) => el.currentSrc)).toContain('reindeer-dance')
+  for (const [index, line] of texts.finale.search.entries()) {
+    if (index) await page.clock.fastForward(index <= 5 ? 4000 : 5000)
+    await expect(scene).toContainText(line)
+    await expect(dialog.locator('h2, .certificate-viewport, .gift-urgency, .gift-actions')).toHaveCount(0)
+  }
+  release()
+  await expect(demoAttachment(page)).toBeEnabled()
+  await expect(scene).toHaveCount(0)
+  await expect(dialog.getByRole('heading')).toHaveText(texts.finale.certificateTitle)
+  await expect(dialog.getByRole('img', { name: texts.ui.demoPreview })).toBeVisible()
+  await expect(dialog.getByText(texts.finale.urgency)).toBeVisible()
+})

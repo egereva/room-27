@@ -86,11 +86,13 @@ const acknowledgementDuration = 1200
 const panel = ref<Panel | null>(null)
 const grantReady = ref(false)
 const minimumElapsed = ref(false)
-const privateWindow = computed(() => panel.value === 'certificate' && personalRequested.value)
-const searchFailed = computed(() => privateWindow.value && downloadError.value)
-const searching = computed(() => privateWindow.value && !downloadError.value && (!certificateFile.value
+const publicDemo = computed(() => demoMode.value && !qaRequested.value && !notificationAuthorized.value)
+const searchWindow = computed(() => panel.value === 'certificate' && (personalRequested.value
+  || (publicDemo.value && !progress.value.downloadStarted)))
+const searchFailed = computed(() => searchWindow.value && downloadError.value)
+const searching = computed(() => searchWindow.value && !downloadError.value && (!certificateFile.value
   || (!progress.value.giftSearchDone && !progress.value.downloadStarted && !minimumElapsed.value)))
-watch([privateWindow, searching, searchFailed], ([active, loading, failed]) => {
+watch([searchWindow, searching, searchFailed], ([active, loading, failed]) => {
   if (!active) return
   if (!loading && !failed && certificateFile.value) progress.value.giftSearchDone = true
   document.querySelector<HTMLElement>('.certificate-dialog #dialog-title')?.focus({ preventScroll: true })
@@ -474,7 +476,7 @@ function roofGreeting() {
 function warmRevealArt(visible: boolean) {
   if (giftArtwork.value || warmingGiftArtwork) return
   warmingGiftArtwork = true
-  if (personalRequested.value) {
+  if (personalRequested.value || publicDemo.value) {
     const deer = new Image()
     deer.src = matchMedia('(prefers-reduced-motion: reduce)').matches ? stillDeer : dancingDeer
     void deer.decode?.().catch(() => undefined)
@@ -555,7 +557,7 @@ function open(next: Panel, target?: EventTarget | null) {
 
 async function closeDialog() {
   if (panel.value !== 'certificate') return close()
-  if (personalRequested.value) resetPreparedCertificate()
+  if (personalRequested.value || (publicDemo.value && !certificateFile.value)) resetPreparedCertificate()
   progress.value.certificateOpen = false
   open('gift')
   await nextTick()
@@ -967,7 +969,7 @@ function help() {
 
 function openGift(event: MouseEvent) {
   if (progress.value.step !== 'reveal' || openingGift.value) return
-  if (certificateStage.value !== 'complete') void prepareCertificate()
+  if (!publicDemo.value && certificateStage.value !== 'complete') void prepareCertificate()
   if (progress.value.giftOpened) return open('gift', event.currentTarget)
   openingGift.value = true
   progress.value.giftOpened = true
@@ -1008,7 +1010,7 @@ async function prepareCertificate() {
     downloadError.value = true
     if (personalRequested.value && progress.value.certificateOpen) open('certificate')
   }
-  const timeout = setTimeout(fail, personalRequested.value ? 60000 : 12000)
+  const timeout = setTimeout(fail, personalRequested.value || publicDemo.value ? 60000 : 12000)
   request.signal.addEventListener('abort', () => clearTimeout(timeout), { once: true })
   try {
     if (personalRequested.value) {
@@ -1035,9 +1037,15 @@ async function prepareCertificate() {
         setCertificateFile(gift.file)
       }
     } else {
-      const { default: source } = await import('./assets/demo-certificate.pdf?url')
-      const file = await prepareDemoCertificate(source, request.signal)
-      if (!request.signal.aborted) setCertificateFile(file)
+      const pdf = import('./assets/demo-certificate.pdf?url')
+        .then(({ default: source }) => prepareDemoCertificate(source, request.signal))
+      const preview = new Image()
+      if (publicDemo.value && !progress.value.downloadStarted) {
+        preview.src = certificatePreview
+        request.signal.addEventListener('abort', () => preview.removeAttribute('src'), { once: true })
+      }
+      const [file] = await Promise.all([pdf, preview.src ? preview.decode() : undefined])
+      if (current()) setCertificateFile(file)
     }
   } catch {
     fail()
@@ -1206,10 +1214,8 @@ async function restart(resetClaim = false) {
   stopEffects()
   clearSceneTimers()
   if (demoMode.value) resetActivation()
-  else {
-    personalReceived.value = false
-    resetPreparedCertificate()
-  }
+  else personalReceived.value = false
+  resetPreparedCertificate()
   progress.value = { ...freshProgress(), readCopy: !resetClaim && progress.value.readCopy.includes('note') ? ['note'] : [] }
   if (qaRequested.value) void enableAudio()
   if (!qaRequested.value) resetAssist()
@@ -1316,7 +1322,7 @@ async function restart(resetClaim = false) {
       </template>
     </footer>
 
-    <GameDialog v-if="panel" :key="panel === 'acknowledgement' || panel === 'completion' ? 'final' : panel" :class="{ 'search-dialog': searching || searchFailed, 'gift-ready': privateWindow && !searching && !searchFailed, 'tray-dialog': panel === 'tray', 'safe-dialog': panel === 'open-safe', 'pass-dialog': panel === 'personal', 'reward-dialog': panel === 'reward', 'parchment-dialog': panel === 'papers', 'gift-dialog': panel === 'gift' || panel === 'certificate', 'certificate-dialog': panel === 'certificate', 'completion-dialog': panel === 'acknowledgement' || panel === 'completion' }" @close="closeDialog">
+    <GameDialog v-if="panel" :key="panel === 'acknowledgement' || panel === 'completion' ? 'final' : panel" :class="{ 'search-dialog': searching || searchFailed, 'gift-ready': searchWindow && !searching && !searchFailed, 'tray-dialog': panel === 'tray', 'safe-dialog': panel === 'open-safe', 'pass-dialog': panel === 'personal', 'reward-dialog': panel === 'reward', 'parchment-dialog': panel === 'papers', 'gift-dialog': panel === 'gift' || panel === 'certificate', 'certificate-dialog': panel === 'certificate', 'completion-dialog': panel === 'acknowledgement' || panel === 'completion' }" @close="closeDialog">
       <template v-if="panel === 'acknowledgement' || panel === 'completion'">
         <div v-if="panel === 'completion'" class="completion-stars" aria-hidden="true"><i v-for="star in 6" :key="star" /></div>
         <p id="dialog-title" class="completion-message" tabindex="-1" autofocus>{{ panelTitles[panel] }}</p>

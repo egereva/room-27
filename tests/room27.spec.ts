@@ -4,7 +4,7 @@ import { ASSIST_DELAY_MS } from '../app/game/assistClock'
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page, TestInfo } from '@playwright/test'
-import { demoAttachment, useBrowserDownload } from './demo-attachment'
+import { demoAttachment, finishGiftSearch, useBrowserDownload } from './demo-attachment'
 import { mockPersonalGift } from './personal-gift'
 
 const door = (page: Page) => page.getByRole('button', { name: 'Входная дверь' })
@@ -457,10 +457,7 @@ async function fullRoute(page: Page, isMobile: boolean, info: TestInfo, personal
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()?.width)
   await screenshot(page, info, 'gift-card')
   await button(page, texts.finale.openCertificate).click()
-  if (personal) {
-    await expect(page.locator('.gift-search')).toBeVisible()
-    await page.clock.fastForward(20000)
-  }
+  await finishGiftSearch(page)
   await expect(dialog(page).getByRole('heading', { name: texts.finale.certificateTitle })).toBeVisible()
   const downloadEvent = page.waitForEvent('download')
   await certificateLink.click()
@@ -487,6 +484,11 @@ test('проходит весь маршрут по персональному �
 
 test('возвращает демо-сертификат после нового прохода и использует статичные позы в reduced motion', async ({ page }) => {
   await useBrowserDownload(page)
+  const serviceRequests: string[] = []
+  await page.route('**/v1/**', route => {
+    serviceRequests.push(route.request().method())
+    return route.abort()
+  })
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.clock.install()
   await page.goto('./?dev=1')
@@ -497,6 +499,7 @@ test('возвращает демо-сертификат после нового
   await button(page, 'Открыть подарок').click()
   await expect(page.getByText('Сертификат уже активирован.')).toHaveCount(0)
   await button(page, texts.finale.openCertificate).click()
+  await finishGiftSearch(page)
   await expect(dialog(page).getByText(texts.finale.completion)).toHaveCount(0)
   const certificateLink = demoAttachment(page)
   const firstDownload = page.waitForEvent('download')
@@ -559,6 +562,7 @@ test('возвращает демо-сертификат после нового
   await expect(button(page, 'Показать ещё раз')).toBeEnabled({ timeout: 8000 })
   await finishBells(page)
   await button(page, texts.finale.openCertificate).click()
+  await finishGiftSearch(page)
   await expect(dialog(page).getByText(texts.finale.completion)).toHaveCount(0)
   await expect(dialog(page).getByRole('img', { name: texts.ui.demoPreview })).toBeVisible()
   await expect(certificateLink).toBeEnabled()
@@ -572,6 +576,7 @@ test('возвращает демо-сертификат после нового
   await expect(page.getByRole('dialog', { name: texts.finale.completion, exact: true })).toBeVisible()
   await close(page).click()
   await button(page, 'Настройки').click()
+  expect(serviceRequests).toEqual([])
   await button(page, 'Сбросить демо целиком').click()
   await expect(button(page, 'Погнали!')).toBeVisible()
   expect(await page.evaluate(() => localStorage.getItem('room27:demo-claimed:v1'))).toBeNull()

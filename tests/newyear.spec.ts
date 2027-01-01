@@ -1,12 +1,13 @@
 import { expect, test } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import { texts } from '../app/data/texts'
-import { demoAttachment, useBrowserDownload } from './demo-attachment'
+import { demoAttachment, finishGiftSearch, useBrowserDownload } from './demo-attachment'
 
 test('выдаёт один PDF, показывает реплику на 1200 мс и затем отдельную карточку', async ({ page, isMobile }) => {
   await useBrowserDownload(page)
   await page.setViewportSize({ width: 320, height: 540 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.clock.install()
   await page.goto('./')
   await page.evaluate(() => localStorage.setItem('room27:progress:v1', JSON.stringify({ version: 4, step: 'reveal' })))
   await page.reload()
@@ -42,6 +43,7 @@ test('выдаёт один PDF, показывает реплику на 1200 �
   await certificate.scrollIntoViewIfNeeded()
   if (isMobile) await certificate.tap()
   else await certificate.click()
+  await finishGiftSearch(page)
   await expect(card.getByRole('heading', { name: texts.finale.certificateTitle })).toBeVisible()
   await expect(card.getByText(texts.finale.urgency)).toBeVisible()
   await expect(completion).toHaveCount(0)
@@ -120,8 +122,7 @@ test('выдаёт один PDF, показывает реплику на 1200 �
   await expect(download).toBeEnabled()
   await expect(confirm).toBeEnabled()
   await downloadPdf()
-  const epoch = Date.UTC(2027, 0, 1)
-  await page.clock.install({ time: epoch })
+  const epoch = await page.evaluate(() => Date.now())
   await page.clock.pauseAt(epoch + 1000)
   await confirm.click()
   const acknowledgementCard = page.getByRole('dialog', { name: texts.finale.confirmed, exact: true })
@@ -183,6 +184,7 @@ test('ошибка подготовки PDF сохраняет право ска
     if (route.request().resourceType() === 'fetch' && ++requests === 1) return route.fulfill({ status: 503 })
     return route.continue()
   })
+  await page.clock.install()
   await page.goto('./')
   await page.getByRole('button', { name: texts.finale.openCertificate }).click()
   const dialog = page.getByRole('dialog')
@@ -190,9 +192,9 @@ test('ошибка подготовки PDF сохраняет право ска
   const confirm = dialog.getByRole('button', { name: texts.ui.confirm, exact: true })
   await expect(dialog.getByText(texts.ui.downloadRetry)).toBeVisible()
   await expect(confirm).toHaveCount(0)
-  await expect(download).toBeEnabled()
-  await download.click()
-  await expect(download).toBeEnabled()
+  await expect(download).toHaveCount(0)
+  await dialog.getByRole('button', { name: texts.finale.replay }).click()
+  await finishGiftSearch(page)
   await expect(dialog.getByText(texts.ui.downloadRetry)).toHaveCount(0)
   const issued = page.waitForEvent('download')
   await download.click()
@@ -216,7 +218,9 @@ test('системное меню получает подготовленный 
       if (++attempts === 1) throw new DOMException('Canceled', 'AbortError')
     }
   })
+  await page.clock.install()
   await page.goto('./')
+  await finishGiftSearch(page)
   const gameUrl = page.url()
   const save = page.getByRole('button', { name: texts.finale.download, exact: true })
   const confirm = page.getByRole('button', { name: texts.ui.confirm })
@@ -226,6 +230,7 @@ test('системное меню получает подготовленный 
   await expect(page.locator('html')).toHaveAttribute('data-share-gesture', 'true')
   await expect(confirm).toBeEnabled()
   await expect(page.getByRole('dialog').getByRole('link')).toHaveCount(0)
+  await expect(page.locator('.gift-search')).toHaveCount(0)
   await save.click()
   await expect(confirm).toBeEnabled()
   await expect(save).toBeEnabled()
@@ -239,7 +244,9 @@ test('запрет системного меню позволяет скачат
     navigator.canShare = () => true
     navigator.share = () => Promise.reject(new DOMException('Unavailable', 'NotAllowedError'))
   })
+  await page.clock.install()
   await page.goto('./')
+  await finishGiftSearch(page)
   const gameUrl = page.url()
   await demoAttachment(page).click()
   await expect(page.getByText(texts.ui.downloadRetry)).toBeVisible()

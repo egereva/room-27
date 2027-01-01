@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { Page, TestInfo } from '@playwright/test'
+import { finishGiftSearch } from './demo-attachment'
 import { texts } from '../app/data/texts'
 
 const progressKey = 'room27:progress:v1'
@@ -138,6 +139,7 @@ test('записка и поздравление сохраняют размер
   await expect(letter.locator('p')).toHaveText(texts.finale.congratulation.slice())
   await screenshot(page, info, 'congratulation-typed')
   await giftAction.click()
+  await finishGiftSearch(page)
   const preview = dialog.locator('.certificate-viewport img')
   await expect(preview).toBeVisible()
   await preview.evaluate(image => (image as HTMLImageElement).decode())
@@ -265,6 +267,7 @@ test('поздравление в старом сохранении запуск
     await expect(gift.locator('p')).toHaveText(texts.finale.congratulation.slice())
     await page.clock.runFor(1)
     await dialog.getByRole('button', { name: texts.finale.openCertificate }).click()
+    if (!reloads) await finishGiftSearch(page)
     await expect(dialog.getByText(texts.finale.urgency)).toBeVisible()
     await page.clock.runFor(1)
     await dialog.getByRole('button', { name: texts.ui.close }).click()
